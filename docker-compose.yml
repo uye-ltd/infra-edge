@@ -1,4 +1,4 @@
-# Fixed project name: the infra-runner deployer, scripts/certbot-renew.sh and manual
+# Fixed project name: the release executor, scripts/certbot-renew.sh and manual
 # commands must all address the same project, whatever the checkout directory is called.
 name: infra-edge
 
@@ -9,8 +9,8 @@ services:
   # ---------------------------------------------------------------------------
   nginx:
     # Built and cosign-signed by CI (.github/workflows/ci.yml, job publish); the
-    # infra-runner deployer pulls new digests and recreates this service
-    # (.infra-runner.plugin). Local builds: docker-compose.local.yml.
+    # release executor (infra-ansible roles/uye_deploy) deploys signed digests.
+    # Local builds: docker-compose.local.yml.
     image: ghcr.io/uye-ltd/infra-edge:latest
     container_name: uye-edge
     restart: unless-stopped
@@ -74,6 +74,7 @@ services:
     volumes:
       - certbot_certs:/etc/letsencrypt
       - ${EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH:-/tmp/infra-edge-cloudflare.ini}:/run/secrets/cloudflare.ini:ro
+    # The Vault site is retired but vault.uye.rocks stays on the certificate; changing -d re-issues it.
     command: >
       certonly --dns-cloudflare
       --dns-cloudflare-credentials /run/secrets/cloudflare.ini

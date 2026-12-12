@@ -20,7 +20,7 @@ hurl --test --jobs 1 --cacert "$CACERT" \
     ./*.hurl
 
 echo "==> migrated Caddy hosts: private sites reject non-VPN clients"
-for host in filebrowser.uye.rocks vault.uye.rocks portainer.uye.rocks; do
+for host in filebrowser.uye.rocks portainer.uye.rocks; do
     code=$(curl -ksS -o /dev/null -w '%{http_code}' \
         --connect-to "$host:443:$EDGE:443" \
         -H 'X-Forwarded-For: 10.0.0.2' "https://$host/")

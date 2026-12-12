@@ -68,10 +68,8 @@ Browser  ──HTTPS──▶  uye-edge (this repo)  ──HTTP──▶  Go Gat
 uye-edge/
 ├── Dockerfile
 ├── docker-compose.yml          # Base services (project `infra-edge`; nginx from GHCR, certbot*, nginx-exporter*, go-gateway*)
-├── docker-compose.production.yml # Host network; loaded by production .env
+├── docker-compose.production.yml # Host network overlay for production
 ├── docker-compose.local.yml    # Local overrides — local build, local cert, stub upstream, hot-reload mounts
-├── docker-compose.infra-runner.yml # Overlay for the infra-runner deployer: mounts repo + descriptor
-├── .infra-runner.plugin        # infra-runner deployer plugin descriptor (image, cert identity, hook)
 ├── Makefile                    # Local shortcuts: init, up, down, reload, nginx-t, logs (`make help`)
 ├── .env.example                # Canonical list of all env vars — the ONLY tracked env file
 ├── .gitignore                  # Excludes every .env* except .env.example, certs/local/, certbot/
@@ -98,7 +96,6 @@ uye-edge/
 │   │   └── sites/                       # one file per application
 │   │       ├── navidrome.conf.template  → public site
 │   │       ├── filebrowser.conf.template → VPN-only site
-│   │       ├── vault.conf.template      → VPN-only site
 │   │       └── portainer.conf.template  → VPN-only site
 │   └── examples/
 │       ├── app.conf.template   # Starting point for a new site (not copied into the image)
@@ -107,7 +104,6 @@ uye-edge/
 │   ├── init-local-env.sh       # Local: generate .env.local from .env.example + local overrides
 │   ├── generate-local-certs.sh # Local: certs/local/{cert,key,ca}.pem via mkcert (fallback: openssl)
 │   ├── certbot-renew.sh        # Production: renew certs + nginx -s reload (for cron)
-│   ├── wait-healthy.sh         # Production: deployer post-deploy hook, waits for uye-edge healthy
 │   └── healthcheck.sh          # Manual: curl http://localhost/healthz
 ├── local/                      # Local-only assets, never copied into the image
 │   ├── go-gateway-stub.conf    # nginx config for the stub Go Gateway container
@@ -143,7 +139,7 @@ uye-edge/
 - **local** — a developer machine (`docker-compose.local.yml`, `.env.local`, `local/`,
   `certs/local/`).
 - **dev** — reserved for a future shared dev server. Do not use `dev` for local files.
-- **production** — `docker-compose.yml` + `.env`.
+- **production** — `docker-compose.yml` + `docker-compose.production.yml`; env supplied by Ansible.
 
 Only `.env.example` is tracked. Every other `.env*` file is gitignored and generated
 or created by hand on the target machine.
@@ -386,17 +382,17 @@ if it is not reachable. Production sets this to `127.0.0.1` but does not enable
 the UYE site until Go Gateway exists. Local development uses the `uye-edge`
 bridge network and a stub named `go-gateway`.
 
-Production `.env` sets `COMPOSE_FILE=/workspace-edge/docker-compose.yml:/workspace-edge/docker-compose.production.yml`
-for Compose inside the deployer. Host commands, including `certbot-renew.sh`,
-must pass the host paths with explicit `-f` flags. Ansible installs `.env` as
-`ghrunner:root` mode `0640` because the deployer runs as root with all
-capabilities dropped and cannot read a ghrunner-owned mode `0600` file.
+Production deploys use the root-owned manifest `/etc/uye-deploy/compose/edge.yml` and
+env file `/etc/uye-deploy/secrets/edge.env`, both installed by Ansible
+(`roles/edge/templates/edge.env.j2`). The checkout `.env` is not used for the nginx
+deploy; `certbot-renew.sh` passes `-f docker-compose.yml -f docker-compose.production.yml`
+explicitly and reads `CERTBOT_EMAIL` / credentials path from it.
 The overlay resets published ports/networks and sets `network_mode: host`. This
-is required for the host-local Vault and Portainer endpoints and correct VPN
+is required for the host-local Portainer endpoint and correct VPN
 client addresses. Do not publish ports alongside host networking.
 
-The compose project name is pinned with top-level `name: infra-edge`: the deployer
-(`--project-name infra-edge`), `certbot-renew.sh` (`-f docker-compose.yml`) and manual
+The compose project name is pinned with top-level `name: infra-edge`: the executor,
+`certbot-renew.sh` (`-f docker-compose.yml`) and manual
 commands must address the same project, otherwise compose tries to create a second
 `uye-edge` container and fails on the `container_name` conflict.
 
@@ -506,16 +502,14 @@ Makefile/scripts, not into the workflow):
 | `lint` | `pre-commit run --all-files` (commit-stage hooks, incl. actionlint) |
 | `config` | `make test-config` |
 | `smoke` | `make init` → `make up` → `make smoke`; compose logs on failure; `make down` |
-| `publish` | push to `main` only, after the three above: Buildah build → push `ghcr.io/uye-ltd/infra-edge:{latest,<sha>}` → `cosign sign` by digest |
+| `publish` | push to `main` only, after the three above: buildx build → push `ghcr.io/uye-ltd/infra-edge:{latest,<sha>}` → `cosign sign` by digest |
 
 The runner has no mkcert, so `make init` produces the openssl self-signed cert.
 
-`publish` runs on the self-hosted infra-runner (`[self-hosted, linux, x64]`): there is
-no Docker daemon, so it builds with Buildah (`--isolation=chroot`), the same steps as
-infra-vault. The signing identity is this workflow file
-(`.../infra-edge/.github/workflows/ci.yml@refs/heads/main`) and the deployer checks it
-by **exact** match (`.infra-runner.plugin`): renaming `ci.yml` or moving the job to another
-workflow breaks deploys until `PLUGIN_CERT_IDENTITY` is updated. `lint`/`config`/`smoke`
+`publish` runs on a GitHub-hosted runner and builds with docker buildx. The signing identity is this workflow file
+(`.../infra-edge/.github/workflows/ci.yml@refs/heads/main`) and the release executor checks it
+by **exact** match: renaming `ci.yml` or moving the job to another
+workflow breaks deploys until the identity in `infra-ansible/roles/uye_deploy` is updated. `lint`/`config`/`smoke`
 stay on GitHub-hosted runners — they need Docker.
 
 ### Smoke tests (hurl)
@@ -542,11 +536,11 @@ and — with curl, since hurl cannot assert "no response" — 444 for unknown Ho
 
 ## Production workflow
 
-Release authority lives in `infra-ansible/roles/uye_deploy`, not in an infra-runner plugin. CI validates lint/config/smoke, builds a SHA-tagged image with an OCI revision label, signs the digest and promotes the same digest to `latest` after checks pass. The host executor checks protected `main`, fast-forward history, tag agreement, signature identity and revision, then updates only `infra-edge/nginx` with a root-owned Compose manifest. It waits for health and restores the previous signed digest on post-update health failure. The poller has no Docker API or checkout mounts.
+Release authority lives in `infra-ansible/roles/uye_deploy`. CI validates lint/config/smoke, builds a SHA-tagged image with an OCI revision label, signs the digest and promotes the same digest to `latest` after checks pass. The host executor checks protected `main`, fast-forward history, tag agreement, signature identity and revision, then updates only `infra-edge/nginx` with a root-owned Compose manifest. It waits for health and restores the previous signed digest on post-update health failure.
 
-The old `docker-compose.infra-runner.yml`, `deploy/docker-compose.infra-runner.yml` and `*.plugin` descriptors are inert. Do not restore plugin mounts, `COMPOSE_FILE` overlays or checkout hooks. Changes to production Compose, environment and certificates are applied by Ansible, not by changing the server checkout. The public GHCR package is required for anonymous verification and pull.
+Changes to production Compose, environment and certificates are applied by Ansible, not by changing the server checkout. The public GHCR package is required for anonymous verification and pull.
 
-NGINX uses the host network and the existing `infra-edge_certbot_certs` named volume. Certbot renewal remains in `scripts/certbot-renew.sh`; the executor handles NGINX health after image updates. Caddy migration playbooks are historical and must not be used for the deployer isolation cutover.
+NGINX uses the host network and the existing `infra-edge_certbot_certs` named volume. Certificate issuance/renewal runs on the host via the Ansible `edge` role (`scripts/certbot-renew.sh` from `/home/ghrunner/infra-edge`); the executor handles NGINX health after image updates.
 
 ## Prometheus / observability
 
@@ -645,7 +639,7 @@ site file then only needs the domain, certificate and `proxy_pass http://go_gate
    `upstream` block in the site's own template and reference it in the location's `proxy_pass`.
 
 4. Rebuild the image, or `make restart` locally (templates are rendered only at startup).
-   In production the change ships with the next image: merge to `main` → `publish` → deployer.
+   In production the change ships with the next image: merge to `main` → `publish` → release executor.
 
 ---
 
