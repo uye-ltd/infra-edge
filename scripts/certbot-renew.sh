@@ -9,8 +9,7 @@ EDGE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting certificate renewal ..."
 
-# Use host paths explicitly: the production .env names /workspace-edge paths
-# for Compose inside the deployer container.
+# Use host paths explicitly (Compose files from this checkout).
 cd "$EDGE_DIR"
 docker compose \
     -f "$EDGE_DIR/docker-compose.yml" \

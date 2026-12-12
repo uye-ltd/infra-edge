@@ -33,8 +33,6 @@ uye-edge/
 ├── docker-compose.yml          # Production compose
 ├── docker-compose.production.yml # Production host-network overlay
 ├── docker-compose.local.yml    # Local overrides (local build, local cert, stub upstream)
-├── docker-compose.infra-runner.yml # Retired inert overlay
-├── .infra-runner.plugin        # Retired inert descriptor
 ├── Makefile                    # Local shortcuts (`make help`)
 ├── .env.example                # All supported environment variables (the only tracked .env*)
 ├── nginx/
@@ -59,7 +57,6 @@ uye-edge/
 │   ├── init-local-env.sh       # Local: generate .env.local from .env.example
 │   ├── generate-local-certs.sh # Local: certs/local/ via mkcert (fallback: openssl)
 │   ├── certbot-renew.sh        # Production: renew Let's Encrypt certs + reload
-│   ├── wait-healthy.sh         # Legacy health helper; executor now checks Docker health
 │   └── healthcheck.sh          # Manual health probe
 ├── local/
 │   ├── go-gateway-stub.conf    # nginx stub that mimics the Go Gateway locally
@@ -133,9 +130,9 @@ hooks, `make test-config` and `make init up smoke` on every PR and push to `main
 
 CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an OCI revision label, signs its digest and only then promotes the same digest to `latest`. The GHCR package must be public. CI has no SSH or server deployment credential.
 
-`infra-ansible/roles/uye_deploy` installs the host executor, root-owned Compose manifest and environment snapshot. The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. The infra-runner poller only reports signatures and cannot use Docker API. Changes to the trusted Compose spec or environment require Ansible; no shell hook or plugin from the server checkout is executed.
+`infra-ansible/roles/uye_deploy` installs the host executor, the root-owned Compose manifest (`/etc/uye-deploy/compose/edge.yml`) and environment (`/etc/uye-deploy/secrets/edge.env`). The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. Changes to the Compose manifest or environment require Ansible; nothing from the server checkout is executed on deploy.
 
-Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate renewal remains the fixed Certbot operation in `scripts/certbot-renew.sh`. The retired `docker-compose.infra-runner.yml` and `.infra-runner.plugin` files are inert; do not add them to the runner `COMPOSE_FILE`.
+Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate issuance and renewal run on the host through the Ansible `edge` role, which calls `scripts/certbot-renew.sh` from the checkout at `/home/ghrunner/infra-edge`.
 
 | Hostname | Backend | Access |
 |---|---|---|
@@ -143,7 +140,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | VPN only |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | VPN only |
 
-The server has already passed its Caddy-to-NGINX migration. The new deployer isolation cutover is performed only through `infra-ansible/playbooks/deployer-prepare.yml` and `playbooks/deployer-cutover.yml` after signed releases are published. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative; poller `/health` is observational.
+The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 
 ---
 
