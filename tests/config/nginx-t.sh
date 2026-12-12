@@ -71,6 +71,7 @@ check() {
 check production .env.example
 check local "$WORK/env.local" \
     --add-host demo-stub:127.0.0.1 \
+    --add-host uyepress-stub:127.0.0.1 \
     -v "$ROOT/local/sites:/etc/nginx/local-sites:ro"
 
 echo "nginx config: OK"

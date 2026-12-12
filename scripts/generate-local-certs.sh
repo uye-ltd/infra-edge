@@ -15,7 +15,7 @@ set -euo pipefail
 
 CERT_DIR="$(cd "$(dirname "$0")/.." && pwd)/certs/local"
 # Every hostname served locally — add new local sites here.
-HOSTS="localhost demo.localhost 127.0.0.1 ::1"
+HOSTS="localhost demo.localhost press.localhost 127.0.0.1 ::1"
 
 if [ -f "$CERT_DIR/cert.pem" ] && [ "${1:-}" != "--force" ]; then
     echo "$CERT_DIR/cert.pem already exists — leaving it untouched (use --force to regenerate)."

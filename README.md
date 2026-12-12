@@ -2,7 +2,7 @@
 # uye-edge
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies the existing
-Navidrome, Filebrowser and Portainer sites. The Go Gateway integration
+Navidrome, Filebrowser, Portainer and uyepress sites. The Go Gateway integration
 remains local-only until that service exists in production.
 
 ```
@@ -18,7 +18,7 @@ Browser / Client
 │  - Access logging (JSON)│
 │  - X-Request-ID tracing │
 └──────────┬──────────────┘
-           ├──▶ Navidrome (public)
+           ├──▶ Navidrome / uyepress (public)
            ├──▶ Filebrowser / Portainer (VPN only)
            └──▶ Go Gateway (future)
 ```
@@ -49,7 +49,7 @@ uye-edge/
 │   │   ├── upstream.conf.template
 │   │   ├── http-server.conf.template   # :80 default server (health, redirect)
 │   │   ├── https-server.conf.template  # :443 default server (unknown hosts → 444)
-│   │   └── sites/                      # Four production site templates
+│   │   └── sites/                      # Five production site templates
 │   └── examples/
 │       ├── app.conf.template   # Starting point for a new application site
 │       └── uye.conf.template   # Future Go Gateway site
@@ -139,6 +139,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `navidrome.uye.rocks` | `127.0.0.1:4533` | public |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | VPN only |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | VPN only |
+| `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 
