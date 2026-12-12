@@ -84,7 +84,8 @@ uye-edge/
 │   │   └── proxy-params.conf   # Proxy headers, HTTP/1.1 keepalive, buffering, retry policy
 │   ├── snippets/               # Static server/location-level includes shared by all sites
 │   │   ├── tls.conf            # listen 443 ssl + http2 on
-│   │   ├── security-headers.conf # HSTS, CSP, X-Frame-Options, X-Request-ID, …
+│   │   ├── security-headers.conf # security-headers-base.conf + the default CSP
+│   │   ├── security-headers-base.conf # HSTS, X-Frame-Options, X-Request-ID, … (no CSP)
 │   │   ├── guard-rails.conf    # $block_ua / $invalid_method checks, /.git* /.env* … → 404
 │   │   ├── health.conf         # /healthz and /nginx-status
 │   │   └── error-pages.conf    # JSON 429 / 5xx / 400 named locations
@@ -96,7 +97,8 @@ uye-edge/
 │   │   └── sites/                       # one file per application
 │   │       ├── navidrome.conf.template  → public site
 │   │       ├── filebrowser.conf.template → VPN-only site
-│   │       └── portainer.conf.template  → VPN-only site
+│   │       ├── portainer.conf.template  → VPN-only site
+│   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP
 │   └── examples/
 │       ├── app.conf.template   # Starting point for a new site (not copied into the image)
 │       └── uye.conf.template   # Future Go Gateway site, inactive in production
@@ -107,6 +109,7 @@ uye-edge/
 │   └── healthcheck.sh          # Manual: curl http://localhost/healthz
 ├── local/                      # Local-only assets, never copied into the image
 │   ├── go-gateway-stub.conf    # nginx config for the stub Go Gateway container
+│   ├── uyepress-stub.conf      # nginx config for the uyepress site's stub upstream
 │   ├── demo-stub.conf          # nginx config for the demo site's stub upstream
 │   ├── observability/          # 'monitoring' profile: prometheus.yml, loki.yml,
 │   │                           #   config.alloy, grafana/{provisioning,dashboards}
@@ -207,6 +210,10 @@ fail nginx config validation (`nginx -t`).
 | `NGINX_RATE_LIMIT_RATE` | nginx rate | `100r/m` | `limit_req_zone` rate for `api_per_ip` zone |
 | `NGINX_RATE_LIMIT_AUTH_RATE` | nginx rate | `10r/m` | Rate for `auth` zone |
 | `NGINX_RATE_LIMIT_GENERAL_RATE` | nginx rate | `200r/m` | Rate for `general` zone |
+| `APP_UYEPRESS_DOMAIN` | hostname | `press.uye.rocks` | `server_name` of the uyepress site (`press.localhost` locally) |
+| `APP_UYEPRESS_UPSTREAM_HOST` / `_PORT` | host / port | `127.0.0.1` / `8012` | uyepress client container published on the host loopback (`uyepress-stub:80` locally) |
+| `APP_UYEPRESS_RATE_LIMIT_RATE` | nginx rate | `300r/m` | `uyepress_general` zone |
+| `APP_UYEPRESS_AUTH_RATE_LIMIT_RATE` | nginx rate | `5r/m` | `uyepress_auth` zone, applied to `= /api/v1/auth/login` (not relaxed locally) |
 | `GO_GATEWAY_IMAGE` | Docker image | `nginx:alpine` | Only used by `go-gateway` service under `stub` profile |
 
 ### NGINX_LB_ALGORITHM special handling
@@ -264,7 +271,7 @@ If you set it to `least_conn` without the semicolon, nginx config validation wil
 - `ssl_prefer_server_ciphers off` — for TLS 1.3 this is meaningless (client always chooses); for TLS 1.2 this lets the client pick from the allowed list rather than forcing server order. Mozilla Intermediate profile recommends `off`.
 - `ssl_session_tickets off` — session tickets compromise forward secrecy if the ticket key leaks. Disabled in favor of session cache.
 - `ssl_session_cache shared:SSL:50m` — 50 MB shared across all workers. 1 MB ≈ 4000 sessions. 50 MB handles ~200k concurrent sessions.
-- OCSP stapling requires `ssl_trusted_certificate` (the CA chain) to be set in the server block. The four production sites share the `edge-sites` SAN certificate and chain.
+- OCSP stapling requires `ssl_trusted_certificate` (the CA chain) to be set in the server block. The five production sites share the `edge-sites` SAN certificate and chain.
 - `resolver 1.1.1.1 8.8.8.8` — used for OCSP stapling DNS resolution. In Kubernetes or air-gapped environments, replace with the cluster DNS resolver.
 - DH params are commented out. If re-enabled, generate with `openssl dhparam -out /etc/nginx/ssl/dhparam.pem 2048` (takes ~30s). Mount the file into the container.
 
@@ -343,6 +350,15 @@ HSTS and other security headers from the server block. This is intentional for
 error responses — adding HSTS to a 429 JSON body is not needed. If you add
 `add_header` to a regular location block, also `include /etc/nginx/snippets/security-headers.conf;`
 inside that location.
+
+### Per-site CSP
+
+`security-headers.conf` = `security-headers-base.conf` + the default CSP
+(`default-src 'self'; frame-ancestors 'none'`). A site that needs another CSP
+includes the **base** file (never both, or the header is sent twice) and sets its
+own `add_header Content-Security-Policy` at server level. `uyepress.conf.template`
+does this: its SPA loads the Spotify Web Playback SDK (script, iframe, API and
+websocket calls) and plays Bandcamp streams, which the default CSP blocks.
 
 ### HTTP/2
 
@@ -443,7 +459,7 @@ Local compose overrides (`docker-compose.local.yml`):
 
 `scripts/generate-local-certs.sh` (`make certs`, `make certs-force`) writes
 `certs/local/{cert,key,ca}.pem` for every host in its `HOSTS` list
-(`localhost demo.localhost 127.0.0.1 ::1`). With `mkcert` installed the cert is
+(`localhost demo.localhost press.localhost 127.0.0.1 ::1`). With `mkcert` installed the cert is
 signed by the mkcert CA (`ca.pem` = mkcert root) and browsers trust it after
 `mkcert -install`; otherwise it is self-signed (`ca.pem` = the cert). Clients
 use `--cacert certs/local/ca.pem` instead of `-k`. HSTS is sent for `localhost`,
@@ -685,5 +701,6 @@ and nginx will reject the config with a syntax error.
   in `security.conf` are lightweight guards, not a full WAF. For ModSecurity, use
   the `owasp/modsecurity-crs:nginx-alpine` base image.
 
-- Production's `edge-sites` certificate covers only the four active domains;
+- Production's `edge-sites` certificate covers only the five active domains
+  (navidrome, filebrowser, vault, portainer, press);
   add future domains to both the site configuration and Certbot command.

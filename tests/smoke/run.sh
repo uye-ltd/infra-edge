@@ -17,6 +17,7 @@ hurl --test --jobs 1 --cacert "$CACERT" \
     --connect-to "localhost:443:$EDGE:443" \
     --connect-to "localhost:80:$EDGE:80" \
     --connect-to "demo.localhost:443:$EDGE:443" \
+    --connect-to "press.localhost:443:$EDGE:443" \
     ./*.hurl
 
 echo "==> migrated Caddy hosts: private sites reject non-VPN clients"
