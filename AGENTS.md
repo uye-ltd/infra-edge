@@ -506,13 +506,11 @@ Makefile/scripts, not into the workflow):
 | `lint` | `pre-commit run --all-files` (commit-stage hooks, incl. actionlint) |
 | `config` | `make test-config` |
 | `smoke` | `make init` → `make up` → `make smoke`; compose logs on failure; `make down` |
-| `publish` | push to `main` only, after the three above: Buildah build → push `ghcr.io/uye-ltd/infra-edge:{latest,<sha>}` → `cosign sign` by digest |
+| `publish` | push to `main` only, after the three above: buildx build → push `ghcr.io/uye-ltd/infra-edge:{latest,<sha>}` → `cosign sign` by digest |
 
 The runner has no mkcert, so `make init` produces the openssl self-signed cert.
 
-`publish` runs on the self-hosted infra-runner (`[self-hosted, linux, x64]`): there is
-no Docker daemon, so it builds with Buildah (`--isolation=chroot`), the same steps as
-infra-vault. The signing identity is this workflow file
+`publish` runs on a GitHub-hosted runner and builds with docker buildx. The signing identity is this workflow file
 (`.../infra-edge/.github/workflows/ci.yml@refs/heads/main`) and the deployer checks it
 by **exact** match (`.infra-runner.plugin`): renaming `ci.yml` or moving the job to another
 workflow breaks deploys until `PLUGIN_CERT_IDENTITY` is updated. `lint`/`config`/`smoke`
