@@ -98,7 +98,6 @@ uye-edge/
 │   │   └── sites/                       # one file per application
 │   │       ├── navidrome.conf.template  → public site
 │   │       ├── filebrowser.conf.template → VPN-only site
-│   │       ├── vault.conf.template      → VPN-only site
 │   │       └── portainer.conf.template  → VPN-only site
 │   └── examples/
 │       ├── app.conf.template   # Starting point for a new site (not copied into the image)
@@ -392,7 +391,7 @@ must pass the host paths with explicit `-f` flags. Ansible installs `.env` as
 `ghrunner:root` mode `0640` because the deployer runs as root with all
 capabilities dropped and cannot read a ghrunner-owned mode `0600` file.
 The overlay resets published ports/networks and sets `network_mode: host`. This
-is required for the host-local Vault and Portainer endpoints and correct VPN
+is required for the host-local Portainer endpoint and correct VPN
 client addresses. Do not publish ports alongside host networking.
 
 The compose project name is pinned with top-level `name: infra-edge`: the deployer

@@ -2,7 +2,7 @@
 # uye-edge
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies the existing
-Navidrome, Filebrowser, Vault and Portainer sites. The Go Gateway integration
+Navidrome, Filebrowser and Portainer sites. The Go Gateway integration
 remains local-only until that service exists in production.
 
 ```
@@ -19,7 +19,7 @@ Browser / Client
 │  - X-Request-ID tracing │
 └──────────┬──────────────┘
            ├──▶ Navidrome (public)
-           ├──▶ Filebrowser / Vault / Portainer (VPN only)
+           ├──▶ Filebrowser / Portainer (VPN only)
            └──▶ Go Gateway (future)
 ```
 
@@ -135,13 +135,12 @@ CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an 
 
 `infra-ansible/roles/uye_deploy` installs the host executor, root-owned Compose manifest and environment snapshot. The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. The infra-runner poller only reports signatures and cannot use Docker API. Changes to the trusted Compose spec or environment require Ansible; no shell hook or plugin from the server checkout is executed.
 
-Production NGINX uses the host network because Vault and Portainer listen on host-local ports. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate renewal remains the fixed Certbot operation in `scripts/certbot-renew.sh`. The retired `docker-compose.infra-runner.yml` and `.infra-runner.plugin` files are inert; do not add them to the runner `COMPOSE_FILE`.
+Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate renewal remains the fixed Certbot operation in `scripts/certbot-renew.sh`. The retired `docker-compose.infra-runner.yml` and `.infra-runner.plugin` files are inert; do not add them to the runner `COMPOSE_FILE`.
 
 | Hostname | Backend | Access |
 |---|---|---|
 | `navidrome.uye.rocks` | `127.0.0.1:4533` | public |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | VPN only |
-| `vault.uye.rocks` | `127.0.0.1:8200` | VPN only |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | VPN only |
 
 The server has already passed its Caddy-to-NGINX migration. The new deployer isolation cutover is performed only through `infra-ansible/playbooks/deployer-prepare.yml` and `playbooks/deployer-cutover.yml` after signed releases are published. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative; poller `/health` is observational.
