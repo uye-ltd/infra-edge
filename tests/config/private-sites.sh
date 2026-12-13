@@ -2,7 +2,7 @@
 # Exercise production site templates inside an isolated container network namespace.
 set -eu
 
-for address in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4; do
+for address in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 198.51.100.20; do
     ip addr add "$address/32" dev lo
 done
 
@@ -37,14 +37,14 @@ request() {
 
 for service in grafana filebrowser portainer; do
     host="$service.uye.rocks"
-    for source in 192.168.1.20 10.0.0.2 10.0.0.3; do
+    for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3; do
         body=$(request "https://$host/")
         [ "$body" = "$service:$host" ] || {
             echo "FAIL: $host did not route $source to $service" >&2
             exit 1
         }
     done
-    for source in 127.0.0.1 192.168.1.1 10.0.0.4; do
+    for source in 127.0.0.1 10.0.0.4 198.51.100.20; do
         status=$(request -H 'X-Forwarded-For: 10.0.0.2' -o /dev/null -w '%{http_code}' "https://$host/")
         [ "$status" = 403 ] || {
             echo "FAIL: $host returned $status to $source" >&2
