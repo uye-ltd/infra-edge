@@ -75,7 +75,6 @@ services:
       - certbot_certs:/etc/letsencrypt
       - ${EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH:-/tmp/infra-edge-cloudflare.ini}:/run/secrets/cloudflare.ini:ro
     # The Vault site is retired but vault.uye.rocks stays on the certificate; changing -d re-issues it.
-    # The domain list also lives in the Ansible `edge` role (infra-ansible) — keep both in sync.
     command: >
       certonly --dns-cloudflare
       --dns-cloudflare-credentials /run/secrets/cloudflare.ini
@@ -85,11 +84,13 @@ services:
       --no-eff-email
       --non-interactive
       --keep-until-expiring
+      --expand
       -d navidrome.uye.rocks
       -d filebrowser.uye.rocks
       -d vault.uye.rocks
       -d portainer.uye.rocks
       -d press.uye.rocks
+      -d grafana.uye.rocks
     profiles:
       - certbot
 

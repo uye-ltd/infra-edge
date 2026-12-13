@@ -20,13 +20,13 @@ hurl --test --jobs 1 --cacert "$CACERT" \
     --connect-to "press.localhost:443:$EDGE:443" \
     ./*.hurl
 
-echo "==> migrated Caddy hosts: private sites reject non-VPN clients"
-for host in filebrowser.uye.rocks portainer.uye.rocks; do
+echo "==> private sites reject clients outside LAN and WireGuard"
+for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks; do
     code=$(curl -ksS -o /dev/null -w '%{http_code}' \
         --connect-to "$host:443:$EDGE:443" \
         -H 'X-Forwarded-For: 10.0.0.2' "https://$host/")
     if [ "$code" != 403 ]; then
-        echo "FAIL  $host accepted a non-VPN client (HTTP $code)" >&2
+        echo "FAIL  $host accepted an untrusted client (HTTP $code)" >&2
         exit 1
     fi
     echo "ok    $host rejects forged VPN address"
