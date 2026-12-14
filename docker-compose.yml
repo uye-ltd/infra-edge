@@ -74,7 +74,7 @@ services:
     volumes:
       - certbot_certs:/etc/letsencrypt
       - ${EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH:-/tmp/infra-edge-cloudflare.ini}:/run/secrets/cloudflare.ini:ro
-    # The Vault site is retired but vault.uye.rocks stays on the certificate; changing -d re-issues it.
+    # Keep the existing certificate lineage when the set of sites changes.
     command: >
       certonly --dns-cloudflare
       --dns-cloudflare-credentials /run/secrets/cloudflare.ini
@@ -84,10 +84,9 @@ services:
       --no-eff-email
       --non-interactive
       --keep-until-expiring
-      --expand
+      --renew-with-new-domains
       -d navidrome.uye.rocks
       -d filebrowser.uye.rocks
-      -d vault.uye.rocks
       -d portainer.uye.rocks
       -d press.uye.rocks
       -d grafana.uye.rocks

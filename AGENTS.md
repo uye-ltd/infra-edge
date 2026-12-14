@@ -701,6 +701,6 @@ and nginx will reject the config with a syntax error.
   in `security.conf` are lightweight guards, not a full WAF. For ModSecurity, use
   the `owasp/modsecurity-crs:nginx-alpine` base image.
 
-- Production's `edge-sites` certificate covers only the five active domains
-  (navidrome, filebrowser, vault, portainer, press);
-  add future domains to both the site configuration and Certbot command.
+- The `edge-sites` certificate is configured for navidrome, filebrowser, portainer,
+  press and grafana. Add future domains to both the site configuration and the
+  Certbot command.
