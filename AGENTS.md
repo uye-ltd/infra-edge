@@ -35,10 +35,6 @@ Read it fully before making any changes.
 It is the outermost network layer: it handles TLS termination, reverse-proxying,
 rate limiting, compression, and security headers. It contains **no business logic**.
 
-The platform upstream is the internal Go Gateway (`uye-gate`), which owns
-session → JWT conversion and authorization. That service lives in a separate
-repository and is referenced here only as an upstream target.
-
 This repo is the **shared edge for multiple applications**. Base configuration
 (`conf.d/`, `snippets/`, default servers) is owned here; each application gets its
 own site file in `nginx/templates/sites/<app>.conf.template`, also kept in this
@@ -48,7 +44,7 @@ site fails `nginx -t` for all of them, and conflicts (`server_name`, upstream an
 zone names) are only detectable when all sites are validated together.
 
 ```
-Browser  ──HTTPS──▶  uye-edge (this repo)  ──HTTP──▶  Go Gateway  ──▶  Microservices
+Browser  ──HTTPS──▶  uye-edge (this repo)  ──HTTP──▶  Application upstream
 ```
 
 ---
@@ -67,7 +63,7 @@ Browser  ──HTTPS──▶  uye-edge (this repo)  ──HTTP──▶  Go Gat
 ```
 uye-edge/
 ├── Dockerfile
-├── docker-compose.yml          # Base services (project `infra-edge`; nginx from GHCR, certbot*, nginx-exporter*, go-gateway*)
+├── docker-compose.yml          # Base services (project `infra-edge`; nginx from GHCR and Certbot)
 ├── docker-compose.production.yml # Host network overlay for production
 ├── docker-compose.local.yml    # Local overrides — local build, local cert, stub upstream, hot-reload mounts
 ├── Makefile                    # Local shortcuts: init, up, down, reload, nginx-t, logs (`make help`)
@@ -91,7 +87,6 @@ uye-edge/
 │   │   └── error-pages.conf    # JSON 429 / 5xx / 400 named locations
 │   ├── templates/              # envsubst templates — rendered to /etc/nginx/generated/ at startup
 │   │   ├── rate-limit.conf.template     → generated/rate-limit.conf
-│   │   ├── upstream.conf.template       → generated/upstream.conf      (go_gateway)
 │   │   ├── http-server.conf.template    → generated/http-server.conf   (:80 redirect and health)
 │   │   ├── https-server.conf.template   → generated/https-server.conf  (:443 default server, unknown hosts → 444)
 │   │   └── sites/                       # one file per application
@@ -100,22 +95,19 @@ uye-edge/
 │   │       ├── portainer.conf.template  → VPN-only site
 │   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP
 │   └── examples/
-│       ├── app.conf.template   # Starting point for a new site (not copied into the image)
-│       └── uye.conf.template   # Future Go Gateway site, inactive in production
+│       └── app.conf.template   # Starting point for a new site (not copied into the image)
 ├── scripts/
 │   ├── init-local-env.sh       # Local: generate .env.local from .env.example + local overrides
 │   ├── generate-local-certs.sh # Local: certs/local/{cert,key,ca}.pem via mkcert (fallback: openssl)
 │   ├── certbot-renew.sh        # Production: renew certs + nginx -s reload (for cron)
 │   └── healthcheck.sh          # Manual: curl http://localhost/healthz
 ├── local/                      # Local-only assets, never copied into the image
-│   ├── go-gateway-stub.conf    # nginx config for the stub Go Gateway container
 │   ├── uyepress-stub.conf      # nginx config for the uyepress site's stub upstream
 │   ├── demo-stub.conf          # nginx config for the demo site's stub upstream
 │   ├── observability/          # 'monitoring' profile: prometheus.yml, loki.yml,
 │   │                           #   config.alloy, grafana/{provisioning,dashboards}
 │   └── sites/
-│       ├── demo.conf           # Static second site on demo.localhost
-│       └── uye.conf            # Local-only Go Gateway site
+│       └── demo.conf           # Static site on demo.localhost
 ├── tests/
 │   ├── config/
 │   │   ├── check-env-vars.sh   # ${VAR} in templates ⇔ .env.example ⇔ compose interpolation
@@ -125,7 +117,7 @@ uye-edge/
 │   └── smoke/                  # hurl tests against the running local stack (`make smoke`)
 │       ├── Dockerfile          # hurl + curl runner image
 │       ├── run.sh              # runs *.hurl in name order + 444 checks with curl
-│       └── NN-*.hurl, zz-rate-limit.hurl
+│       └── NN-*.hurl, zz-uyepress-auth-limit.hurl
 ├── .github/workflows/ci.yml    # CI: lint, config, smoke (same make targets as locally)
 ├── .pre-commit-config.yaml     # Linters + local checks (`make hooks`, `make lint`)
 ├── .yamllint.yml / .hadolint.yaml
@@ -204,30 +196,10 @@ fail nginx config validation (`nginx -t`).
 | `NGINX_SSL_CERT_PATH` | absolute path | `/etc/nginx/ssl/live/edge-sites/fullchain.pem` | Must exist inside container at runtime |
 | `NGINX_SSL_KEY_PATH` | absolute path | `/etc/nginx/ssl/live/edge-sites/privkey.pem` | Must exist inside container at runtime |
 | `NGINX_SSL_CHAIN_PATH` | absolute path | `/etc/nginx/ssl/live/edge-sites/chain.pem` | Required for OCSP stapling (`ssl_trusted_certificate`) |
-| `NGINX_UPSTREAM_HOST` | hostname/IP | `127.0.0.1` | Reserved Go Gateway upstream; production site is inactive |
-| `NGINX_UPSTREAM_PORT` | port | `8080` | Port the Go Gateway listens on |
-| `NGINX_LB_ALGORITHM` | nginx directive or empty | `least_conn;` | **Must include the trailing semicolon**, or be empty for round-robin. See below. |
-| `NGINX_RATE_LIMIT_RATE` | nginx rate | `100r/m` | `limit_req_zone` rate for `api_per_ip` zone |
-| `NGINX_RATE_LIMIT_AUTH_RATE` | nginx rate | `10r/m` | Rate for `auth` zone |
-| `NGINX_RATE_LIMIT_GENERAL_RATE` | nginx rate | `200r/m` | Rate for `general` zone |
 | `APP_UYEPRESS_DOMAIN` | hostname | `press.uye.rocks` | `server_name` of the uyepress site (`press.localhost` locally) |
 | `APP_UYEPRESS_UPSTREAM_HOST` / `_PORT` | host / port | `127.0.0.1` / `8012` | uyepress client container published on the host loopback (`uyepress-stub:80` locally) |
 | `APP_UYEPRESS_RATE_LIMIT_RATE` | nginx rate | `300r/m` | `uyepress_general` zone |
 | `APP_UYEPRESS_AUTH_RATE_LIMIT_RATE` | nginx rate | `5r/m` | `uyepress_auth` zone, applied to `= /api/v1/auth/login` (not relaxed locally) |
-| `GO_GATEWAY_IMAGE` | Docker image | `nginx:alpine` | Only used by `go-gateway` service under `stub` profile |
-
-### NGINX_LB_ALGORITHM special handling
-
-This variable is injected as a raw line inside the `upstream go_gateway { }` block.
-The value **must be a complete nginx directive including the semicolon**, or empty.
-
-```
-NGINX_LB_ALGORITHM=            # round-robin (default, no directive needed)
-NGINX_LB_ALGORITHM=least_conn; # least connections
-NGINX_LB_ALGORITHM=ip_hash;    # IP hash (session affinity)
-```
-
-If you set it to `least_conn` without the semicolon, nginx config validation will fail.
 
 ---
 
@@ -281,8 +253,8 @@ If you set it to `least_conn` without the semicolon, nginx config validation wil
 
 - `proxy_http_version 1.1` and the `$proxy_connection` map keep normal upstream requests persistent while forwarding WebSocket upgrades.
 - `X-Forwarded-For` is set to `$remote_addr`, ignoring client-supplied chains. VPN access checks use `$remote_addr` directly.
-- `proxy_hide_header X-Powered-By` and `proxy_hide_header Server` — prevents the Go Gateway from leaking its technology stack in responses.
-- `proxy_next_upstream error timeout` — retries the next upstream server ONLY on connection-level failures. Intentionally does NOT include `http_500`, `http_502`, etc. Retrying on 500 would cause side effects (duplicate writes) on non-idempotent requests. If Go Gateway returns a 5xx, that error is passed to the client.
+- `proxy_hide_header X-Powered-By` and `proxy_hide_header Server` — prevents the upstream from leaking its technology stack in responses.
+- `proxy_next_upstream error timeout` — retries the next upstream server ONLY on connection-level failures. Intentionally does NOT include `http_500`, `http_502`, etc. Retrying on 500 would cause side effects (duplicate writes) on non-idempotent requests. If the upstream returns a 5xx, that error is passed to the client.
 - `proxy_next_upstream_tries 2` — tries at most 2 servers total (1 original + 1 retry). With a single upstream server, this has no effect but is ready for multi-instance deployments.
 
 ### proxy_set_header inheritance warning
@@ -296,13 +268,12 @@ in individual location blocks; make all header changes in `proxy-params.conf`.
 
 ---
 
-## nginx/templates/upstream.conf.template — nuances
+## Site upstreams
 
-- The upstream name `go_gateway` is hardcoded. The local-only `local/sites/uye.conf` references it; production has no UYE site until Go Gateway is deployed.
-- Upstreams for other applications are declared in their own site file, not here (see "Adding a new application").
-- `max_fails=3 fail_timeout=30s` — nginx marks a server as unavailable after 3 consecutive connection failures within 30s. It re-tests the server after 30s. This is passive health checking (nginx does not actively probe).
-- Active health checks (`health_check` directive) require `nginx-plus`. The open-source version relies on this passive mechanism. Combine with a monitoring alert on `upstream_status` in access logs to detect degradation.
-- `keepalive 32` sets the pool size of idle keepalive connections. It does not limit total connections to the upstream. Tune this to match the Go Gateway's `max_idle_conns` setting.
+Declare each application's upstream in its site file. The upstream's
+`keepalive` parameter sets the maximum idle connections per nginx worker.
+The open-source nginx uses passive health checks through `max_fails` and
+`fail_timeout`.
 
 ---
 
@@ -318,26 +289,7 @@ in individual location blocks; make all header changes in `proxy-params.conf`.
 
 ---
 
-## Local-only UYE site — nuances
-
-### Location matching order and priority
-
-Three prefix location blocks exist:
-```
-location ^~ /api/auth/   # highest priority among prefixes (^~ modifier)
-location /api/           # longer prefix, wins over /
-location /               # catch-all
-```
-
-The `^~` modifier on `/api/auth/` ensures regex location blocks (like the
-`.git/.env` regex) do not intercept auth routes. For prefix matching without `^~`,
-nginx checks regex locations after finding the longest prefix match. With `^~`,
-if this prefix matches, nginx stops and uses it — no regex check.
-
-Any new specific prefix routes (e.g., `/api/admin/`) should be added with `^~`
-if they must not be intercepted by regex blocks. Add them BEFORE `/api/` in the
-template to keep the intent clear, even though nginx would find the longer match
-regardless of order.
+## Server snippets
 
 ### Security headers and add_header inheritance
 
@@ -367,10 +319,9 @@ is deprecated in nginx 1.27. Do not mix the two. The base image is `nginx:1.27-a
 
 ### /healthz
 
-Returns a static JSON `{"status":"ok","service":"uye-edge"}` from nginx directly —
-it does NOT proxy to the Go Gateway. This ensures the health check reflects nginx
-availability, not upstream availability. Defined in `snippets/health.conf` and
-available on HTTP (port 80) and on HTTPS for every host, including unknown ones.
+NGINX returns the JSON body `{"status":"ok","service":"uye-edge"}` directly.
+`snippets/health.conf` serves it on HTTP and HTTPS, including the default host.
+
 
 ### /nginx-status
 
@@ -385,18 +336,9 @@ over the internal `edge` Docker network (served by the :80 default server).
 | Profile | Services activated | When to use |
 |---|---|---|
 | _(none)_ | `nginx` only | CI, image build checks |
-| `stub` | `nginx` + `go-gateway` (stub) | Integration testing without the real Go Gateway |
 | `certbot` | `nginx` + `certbot` | Initial cert issuance; cert renewal via `certbot-renew.sh` |
-| `observability` | `nginx` + `nginx-exporter` | When Prometheus scraping is needed |
-
-**Important:** nginx declares `depends_on: go-gateway` with `required: false`,
-because `go-gateway` exists only under the `stub` profile. Without `required: false`
-compose refuses to start (`depends on undefined service "go-gateway"`).
-Compose will start nginx without the stub, but nginx itself still resolves
-`NGINX_UPSTREAM_HOST` at startup and exits with `host not found in upstream`
-if it is not reachable. Production sets this to `127.0.0.1` but does not enable
-the UYE site until Go Gateway exists. Local development uses the `uye-edge`
-bridge network and a stub named `go-gateway`.
+| `monitoring` | Local Prometheus, Loki, Alloy, Grafana | Local dashboards and logs |
+| `test` | Local smoke runner | Hurl smoke tests |
 
 Production deploys use the root-owned manifest `/etc/uye-deploy/compose/edge.yml` and
 env file `/etc/uye-deploy/secrets/edge.env`, both installed by Ansible
@@ -425,7 +367,7 @@ make up
 
 # 3. Test
 curl --cacert certs/local/ca.pem https://localhost/healthz
-curl --cacert certs/local/ca.pem https://localhost/api/anything
+curl --cacert certs/local/ca.pem https://demo.localhost/api/anything
 
 # 4. Validate + hot-reload static config (conf.d/, snippets/, nginx.conf)
 make reload
@@ -436,8 +378,7 @@ make restart
 
 `make help` lists all targets. The Makefile runs compose as
 `docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.local.yml`;
-`--env-file` makes compose interpolation (`${CERTBOT_EMAIL}`, `${GO_GATEWAY_IMAGE}`)
-read `.env.local` instead of the production `.env`.
+`--env-file` reads Compose interpolation values from `.env.local`.
 
 `.env.local` is generated by `scripts/init-local-env.sh`: it copies `.env.example`
 and replaces only the values listed in its `OVERRIDES` block (localhost domain, local
@@ -449,8 +390,7 @@ Local compose overrides (`docker-compose.local.yml`):
 - Bind-mounts `nginx/nginx.conf`, `nginx/conf.d/`, `nginx/snippets/`, `nginx/templates/` so config edits take effect without rebuilding the image (`nginx -s reload` for static files, container restart for templates).
 - Uses `.env.local` instead of `.env` via `env_file: !override` — a plain list would
   be merged with the base `.env`.
-- Activates `go-gateway` and `nginx-exporter` without requiring profile flags via
-  `profiles: !reset []` — a plain `profiles: []` does not clear the base profile.
+- Starts the demo and uyepress stubs and `nginx-exporter` with the local stack.
 - The `!override` / `!reset` tags require Docker Compose >= 2.24.
 - Mounts `./certs/local` as `/etc/nginx/ssl` (read-only).
 - Mounts `local/sites/` as `/etc/nginx/local-sites/` and starts `demo-stub`.
@@ -538,8 +478,8 @@ stub_status, security headers on local sites, routing and X-Request-ID
 propagation, method/UA/sensitive-path guard rails, JSON 429 with `Retry-After`,
 and — with curl, since hurl cannot assert "no response" — 444 for unknown Host/SNI.
 
-- Files run sequentially in name order (`--jobs 1`); `zz-rate-limit.hurl` must stay
-  last, it exhausts the `/api/auth/` bucket of the runner's IP for ~30 s.
+- Files run sequentially in name order (`--jobs 1`). Keep
+  `zz-uyepress-auth-limit.hurl` last because it exhausts the runner's login quota.
 - The stubs echo `host`, `path` and `request_id`; assertions rely on these fields.
 - Stub configs are single-file bind mounts: after editing one, recreate the stub
   container (see "Local-only sites"), otherwise tests see the old response.
@@ -584,12 +524,11 @@ NGINX uses the host network and the existing `infra-edge_certbot_certs` named vo
   `grafana_data` volumes (`make down` keeps them; `docker volume rm` to reset).
 - This stack is local-only. Production observability is out of scope for this repo.
 
-### Production exporter
+### Production metrics
 
-```
-nginx-exporter  →  GET http://nginx/nginx-status  →  parses stub_status
-                ←  exposes :9113/metrics          ←  Prometheus scrapes this
-```
+Ansible manages a separate exporter that reads `http://127.0.0.1/nginx-status`.
+`alloy-node` scrapes `http://127.0.0.1:9113/metrics` and forwards the samples to
+Prometheus.
 
 Key metrics from nginx-prometheus-exporter:
 - `nginx_connections_active` — currently active connections
@@ -599,11 +538,11 @@ Key metrics from nginx-prometheus-exporter:
 For richer metrics (per-route latencies, 4xx/5xx rates, upstream response times),
 ship JSON access logs to a log aggregation stack (Loki + Grafana, or ELK).
 The `upstream_response_time` and `status` fields in the JSON log are the primary
-SLI data sources for Go Gateway latency and error rate.
+SLI data sources for upstream latency and error rate.
 
 `X-Request-ID` is the distributed trace carrier. It is:
 1. Generated by nginx (`$request_id`, 32-char hex, unique per request).
-2. Forwarded to Go Gateway in `X-Request-ID` proxy header (set in proxy-params.conf).
+2. Forwarded to the upstream application in `X-Request-ID` proxy header (set in proxy-params.conf).
 3. Returned to the client in the `X-Request-ID` response header (set in `snippets/security-headers.conf`).
 4. Logged in every access log line as `"request_id":"..."`.
 
@@ -633,15 +572,12 @@ The application team opens a PR against this repo; the edge owner reviews it.
    Add hurl smoke tests for the site in `tests/smoke/` (see "Smoke tests").
 7. Recommended: a `CODEOWNERS` entry `nginx/templates/sites/<app>.conf.template @<app-team> @<edge-owner>`.
 
-If all applications sit behind `uye-gate`, per-app routing belongs in `uye-gate`; the
-site file then only needs the domain, certificate and `proxy_pass http://go_gateway;`.
-
 ---
 
 ## Adding a new route or upstream
 
 1. If the route has different rate limit requirements, add a new `limit_req_zone`
-   in `nginx/templates/rate-limit.conf.template` with a new env var, and add the
+   in the site's template with a new env var, and add the
    var to `.env.example` (plus a local override in `scripts/init-local-env.sh` if needed).
 
 2. Add the `location` block to the site's template in `nginx/templates/sites/`.
@@ -651,7 +587,7 @@ site file then only needs the domain, certificate and `proxy_pass http://go_gate
    - Place more specific prefixes above less specific ones for clarity, even though
      nginx uses longest-match (not declaration order) for prefix locations.
 
-3. If routing to a different upstream (not `go_gateway`), declare a new `<app>_`-prefixed
+3. If routing to a different upstream, declare a new `<app>_`-prefixed
    `upstream` block in the site's own template and reference it in the location's `proxy_pass`.
 
 4. Rebuild the image, or `make restart` locally (templates are rendered only at startup).
@@ -693,7 +629,7 @@ and nginx will reject the config with a syntax error.
   in `ssl-params.conf`.
 
 - **Caching** is not configured. For API responses, caching is intentionally omitted
-  because the Go Gateway owns cache invalidation logic. If edge caching for static
+  because upstream applications own cache invalidation. If edge caching for static
   assets is needed in future, add a `proxy_cache_path` directive and a `location`
   block with `proxy_cache`.
 

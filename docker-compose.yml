@@ -26,12 +26,6 @@ services:
     env_file: .env
     networks:
       - edge
-    # required: false — go-gateway exists only under the 'stub' profile; without
-    # it nginx must still start (production upstream joins the edge network).
-    depends_on:
-      go-gateway:
-        condition: service_started
-        required: false
     # Drop all Linux capabilities; add back only what nginx actually needs:
     #   NET_BIND_SERVICE — bind to privileged ports 80 and 443
     #   CHOWN           — chown log files to the nginx user at startup
@@ -93,38 +87,6 @@ services:
     profiles:
       - certbot
 
-  # ---------------------------------------------------------------------------
-  # Prometheus metrics exporter for NGINX stub_status
-  # Scrapes /nginx-status and exposes Prometheus metrics on :9113/metrics
-  # ---------------------------------------------------------------------------
-  nginx-exporter:
-    image: nginx/nginx-prometheus-exporter:1.3
-    container_name: uye-nginx-exporter
-    restart: unless-stopped
-    command:
-      - -nginx.scrape-uri=http://nginx/nginx-status
-    ports:
-      - "9113:9113"
-    networks:
-      - edge
-    depends_on:
-      - nginx
-    profiles:
-      - observability
-
-  # ---------------------------------------------------------------------------
-  # Go Gateway (upstream) — reference entry; replace with your actual service
-  # or define it in a separate compose file for that repository.
-  # ---------------------------------------------------------------------------
-  go-gateway:
-    image: "${GO_GATEWAY_IMAGE:-nginx:alpine}"
-    container_name: uye-go-gateway
-    restart: unless-stopped
-    networks:
-      - edge
-    profiles:
-      - stub
-
 # ---------------------------------------------------------------------------
 # Named volumes
 # ---------------------------------------------------------------------------
@@ -136,7 +98,5 @@ volumes:
 # ---------------------------------------------------------------------------
 networks:
   edge:
-    # Fixed name (not <project>_edge): the Go Gateway stack joins it as
-    # `external: true` under this name.
     name: uye-edge
     driver: bridge

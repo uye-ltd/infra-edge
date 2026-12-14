@@ -5,11 +5,3 @@ services:
     network_mode: host
     networks: !reset []
     ports: !reset []
-    depends_on: !reset null
-
-  nginx-exporter:
-    network_mode: host
-    networks: !reset []
-    ports: !reset []
-    command:
-      - -nginx.scrape-uri=http://127.0.0.1/nginx-status

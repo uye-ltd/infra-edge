@@ -45,15 +45,7 @@ check() {
     mkdir -p "$out"
     echo "==> [$name] nginx -t"
 
-    local upstream_host
-    upstream_host=$(env_value "$env_file" NGINX_UPSTREAM_HOST)
-    local -a host_args=()
-    if [[ "$upstream_host" != 127.0.0.1 ]]; then
-        host_args=(--add-host "$upstream_host:127.0.0.1")
-    fi
-
     docker run --rm --env-file "$env_file" \
-        "${host_args[@]}" \
         -v "$WORK/cert.pem:$(env_value "$env_file" NGINX_SSL_CERT_PATH):ro" \
         -v "$WORK/key.pem:$(env_value "$env_file" NGINX_SSL_KEY_PATH):ro" \
         -v "$WORK/cert.pem:$(env_value "$env_file" NGINX_SSL_CHAIN_PATH):ro" \

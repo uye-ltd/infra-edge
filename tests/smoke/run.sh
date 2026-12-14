@@ -11,8 +11,7 @@ CACERT=/certs/ca.pem
 EDGE=nginx
 
 echo "==> hurl"
-# --jobs 1 + the (sorted) glob: files run in name order; zz-rate-limit.hurl
-# must be last because it exhausts the /api/auth/ rate-limit bucket.
+# Run the sorted glob serially so the uyepress login rate-limit test runs last.
 hurl --test --jobs 1 --cacert "$CACERT" \
     --connect-to "localhost:443:$EDGE:443" \
     --connect-to "localhost:80:$EDGE:80" \
