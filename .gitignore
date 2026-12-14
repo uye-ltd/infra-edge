@@ -7,7 +7,6 @@
 certs/local/
 
 # Certbot data (managed volumes — not checked in)
-certbot/
 
 # Editor / OS
 .DS_Store

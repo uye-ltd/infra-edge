@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# compose-config.sh — validate the compose files (production and production+local).
+# compose-config.sh — validate the compose files (base and local overlay).
 # --env-file feeds ${VAR} interpolation. A temporary final overlay points the
 # nginx service's env_file at the tracked example: Compose still checks that
 # env_file exists even with --no-env-resolution, while .env/.env.local are not
@@ -18,8 +18,6 @@ services:
 YAML
 
 docker compose --env-file .env.example -f docker-compose.yml -f "$env_override" \
-    config --no-env-resolution -q
-docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.production.yml -f "$env_override" \
     config --no-env-resolution -q
 docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.local.yml -f "$env_override" \
     config --no-env-resolution -q

@@ -25,7 +25,6 @@ ENV NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx/generated
 # Directories:
 #   generated/   envsubst output (see above)
 #   local-sites/ mount point for local-only sites (docker-compose.local.yml); empty in production
-#   certbot      webroot for ACME challenges
 #   ssl/         TLS certificates (mounted at runtime)
 # plus non-root ownership of the log directory.
 RUN mkdir -p /etc/nginx/generated /etc/nginx/local-sites /etc/nginx/ssl \

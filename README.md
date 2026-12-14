@@ -1,9 +1,8 @@
 
 # uye-edge
 
-NGINX-based edge gateway for UYE. It terminates TLS and proxies the existing
-Navidrome, Filebrowser, Portainer and uyepress sites. The Go Gateway integration
-remains local-only until that service exists in production.
+NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
+Grafana, Filebrowser, Portainer and uyepress.
 
 ```
 Browser / Client
@@ -19,8 +18,7 @@ Browser / Client
 │  - X-Request-ID tracing │
 └──────────┬──────────────┘
            ├──▶ Navidrome / uyepress (public)
-           ├──▶ Grafana / Filebrowser / Portainer (LAN and WireGuard)
-           └──▶ Go Gateway (future)
+           └──▶ Grafana / Filebrowser / Portainer (LAN and WireGuard)
 ```
 
 ---
@@ -31,7 +29,6 @@ Browser / Client
 uye-edge/
 ├── Dockerfile
 ├── docker-compose.yml          # Production compose
-├── docker-compose.production.yml # Production host-network overlay
 ├── docker-compose.local.yml    # Local overrides (local build, local cert, stub upstream)
 ├── Makefile                    # Local shortcuts (`make help`)
 ├── .env.example                # All supported environment variables (the only tracked .env*)
@@ -46,27 +43,22 @@ uye-edge/
 │   ├── snippets/               # Shared server/location includes (headers, guard rails, health, errors, TLS)
 │   ├── templates/              # envsubst templates → /etc/nginx/generated/ at startup
 │   │   ├── rate-limit.conf.template
-│   │   ├── upstream.conf.template
 │   │   ├── http-server.conf.template   # :80 default server (health, redirect)
 │   │   ├── https-server.conf.template  # :443 default server (unknown hosts → 444)
 │   │   └── sites/                      # Five production site templates
 │   └── examples/
-│       ├── app.conf.template   # Starting point for a new application site
-│       └── uye.conf.template   # Future Go Gateway site
+│       └── app.conf.template   # Starting point for a new application site
 ├── scripts/
 │   ├── init-local-env.sh       # Local: generate .env.local from .env.example
-│   ├── generate-local-certs.sh # Local: certs/local/ via mkcert (fallback: openssl)
-│   ├── certbot-renew.sh        # Production: renew Let's Encrypt certs + reload
-│   └── healthcheck.sh          # Manual health probe
+│   └── generate-local-certs.sh # Local: certs/local/ via mkcert (fallback: openssl)
 ├── local/
-│   ├── go-gateway-stub.conf    # nginx stub that mimics the Go Gateway locally
 │   ├── demo-stub.conf          # upstream stub for the demo site
+│   ├── uyepress-stub.conf      # upstream stub for press.localhost
 │   ├── observability/          # local Prometheus / Loki / Alloy / Grafana configs
-│   └── sites/                  # demo.conf and local-only uye.conf
-├── tests/
-│   ├── config/                 # env-var sync, compose config, nginx -t + gixy
-│   └── smoke/                  # hurl smoke tests (`make smoke`)
-└── certbot/                    # Certbot data (mounted as a Docker volume)
+│   └── sites/                  # local-only demo.conf
+└── tests/
+    ├── config/                 # env-var sync, compose config, nginx -t + gixy
+    └── smoke/                  # hurl smoke tests (`make smoke`)
 ```
 
 ---
@@ -83,12 +75,14 @@ brew install mkcert && mkcert -install
 
 make init   # .env.local (generated from .env.example) + certs/local/*
 ```
-Without mkcert a self-signed cert is generated; after installing mkcert later run
-`make certs-force`.
+Without mkcert, the script generates a self-signed certificate. Run
+`make certs-force` after installing mkcert or to add `press.localhost` to an
+existing local certificate. Refresh an existing `.env.local` with
+`scripts/init-local-env.sh --force` when you need the current defaults.
 
 ### 2. Start the stack
 ```bash
-make up     # nginx + stub go-gateway + nginx-exporter
+make up     # nginx + demo and uyepress stubs + nginx-exporter
 ```
 
 ### 3. Verify
@@ -96,15 +90,15 @@ make up     # nginx + stub go-gateway + nginx-exporter
 curl --cacert certs/local/ca.pem https://localhost/healthz
 # {"status":"ok","service":"uye-edge"}
 
-curl --cacert certs/local/ca.pem https://localhost/api/users
-# {"service":"go-gateway-stub","host":"localhost","path":"/api/users",...}
-
 curl --cacert certs/local/ca.pem https://demo.localhost/
-# {"service":"demo-stub","host":"demo.localhost","path":"/"}
+# {"service":"demo-stub","host":"demo.localhost","path":"/",...}
+
+curl --cacert certs/local/ca.pem https://press.localhost/
+# {"service":"uyepress-stub","host":"press.localhost","path":"/",...}
 ```
 
-`demo.localhost` is a local-only second site (`local/sites/demo.conf`) for checking
-multi-site behaviour; `*.localhost` resolves to 127.0.0.1 without `/etc/hosts` edits.
+`demo.localhost` and `press.localhost` exercise routing to separate upstreams.
+`*.localhost` resolves to 127.0.0.1 without `/etc/hosts` edits.
 
 Other targets: `make reload` (static config), `make restart` (templates), `make logs`,
 `make down`; see `make help`.
@@ -132,7 +126,7 @@ CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an 
 
 `infra-ansible/roles/uye_deploy` installs the host executor, the root-owned Compose manifest (`/etc/uye-deploy/compose/edge.yml`) and environment (`/etc/uye-deploy/secrets/edge.env`). The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. Changes to the Compose manifest or environment require Ansible; nothing from the server checkout is executed on deploy.
 
-Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate issuance and renewal run on the host through the Ansible `edge` role, which calls `scripts/certbot-renew.sh` from the checkout at `/home/ghrunner/infra-edge`.
+Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate issuance and renewal run on the host through the Ansible `edge` role using a dedicated systemd timer.
 
 | Hostname | Backend | Access |
 |---|---|---|
@@ -150,34 +144,33 @@ The server has already passed its Caddy-to-NGINX migration. A bad signature or u
 
 | Variable | Default | Description |
 |---|---|---|
-| `CERTBOT_EMAIL` | — | Email for Let's Encrypt account |
-| `EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH` | — | Host path to Certbot's restricted Cloudflare credential file |
 | `NGINX_SSL_CERT_PATH` | `/etc/nginx/ssl/live/…/fullchain.pem` | Path to TLS certificate inside container |
 | `NGINX_SSL_KEY_PATH` | `/etc/nginx/ssl/live/…/privkey.pem` | Path to TLS private key |
 | `NGINX_SSL_CHAIN_PATH` | `/etc/nginx/ssl/live/…/chain.pem` | Path to CA chain (for OCSP stapling) |
-| `NGINX_UPSTREAM_HOST` | `127.0.0.1` | Reserved Go Gateway upstream; production site disabled |
-| `NGINX_UPSTREAM_PORT` | `8080` | Reserved Go Gateway port |
-| `NGINX_LB_ALGORITHM` | _(empty = round-robin)_ | `least_conn;` or `ip_hash;` |
-| `NGINX_RATE_LIMIT_RATE` | `100r/m` | `/api/*` rate limit |
-| `NGINX_RATE_LIMIT_AUTH_RATE` | `10r/m` | `/api/auth/*` rate limit |
-| `NGINX_RATE_LIMIT_GENERAL_RATE` | `200r/m` | All other routes rate limit |
+| `APP_UYEPRESS_DOMAIN` | `press.uye.rocks` | uyepress hostname |
+| `APP_UYEPRESS_UPSTREAM_HOST` / `APP_UYEPRESS_UPSTREAM_PORT` | `127.0.0.1` / `8012` | uyepress upstream address |
+| `APP_UYEPRESS_RATE_LIMIT_RATE` | `300r/m` | uyepress site rate limit |
+| `APP_UYEPRESS_AUTH_RATE_LIMIT_RATE` | `5r/m` | Rate limit for the uyepress login |
 
 ---
 
 ## Observability
 
 ### Prometheus metrics
-The `nginx-exporter` service (enable with `--profile observability`) scrapes `/nginx-status` and exposes standard metrics on `:9113/metrics`:
+Locally, `make up` starts `nginx-exporter`. It reads `/nginx-status` and serves
+Prometheus metrics on port 9113.
 
 ```bash
-docker compose --profile observability up -d nginx-exporter
 curl http://localhost:9113/metrics
 ```
 
 Key metrics exposed:
 - `nginx_connections_active`
 - `nginx_http_requests_total`
-- `nginx_connections_accepted_total`
+- `nginx_connections_accepted`
+
+In production, `infra-ansible` manages a separate exporter on the host loopback
+and `alloy-node` forwards its metrics to Prometheus.
 
 ### Local monitoring
 ```bash
@@ -190,29 +183,21 @@ Configs: `local/observability/`.
 ### Access logs
 Logs are written in JSON to the container's stdout (`/var/log/nginx/access.log` is a symlink to `/dev/stdout`; buffered, flushed every 5 s) — read them with `docker logs uye-edge` or a log shipper. Each line includes:
 - `request_id` — unique per-request ID, also propagated as `X-Request-ID` header
-- `upstream_response_time` — latency contribution from the Go Gateway
+- `upstream_response_time` — latency contribution from the upstream application
 - `status`, `request_time`, `remote_addr`, TLS details, and more
 
 ### Distributed tracing
 `X-Request-ID` is generated by nginx (`$request_id`) and:
-1. Forwarded to the Go Gateway as a proxy header
+1. Forwarded to the upstream application as a proxy header
 2. Returned to the client in the response
-
-The Go Gateway is expected to forward it to downstream microservices.
 
 ---
 
 ## Horizontal scaling
 
-### Docker Swarm / multiple Go Gateway instances
-Add additional `server` lines in `nginx/templates/upstream.conf.template`:
-```nginx
-server go-gateway-1:8080  max_fails=3  fail_timeout=30s;
-server go-gateway-2:8080  max_fails=3  fail_timeout=30s;
-server go-gateway-3:8080  max_fails=3  fail_timeout=30s  backup;
-```
-
-Set `NGINX_LB_ALGORITHM=least_conn;` for connection-aware balancing.
+Declare additional backends in the application's upstream block in
+`nginx/templates/sites/`. Add `least_conn;` to the upstream block for
+connection-aware balancing.
 
 ### Kubernetes
 Replace docker-compose with Helm. Use envsubst or Helm values to populate the same environment variables. The HTTPS server template is compatible with cert-manager — set `NGINX_SSL_CERT_PATH` to the Kubernetes secret mount path.

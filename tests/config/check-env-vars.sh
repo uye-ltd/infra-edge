@@ -14,7 +14,7 @@ defined=$(grep -oE '^[A-Z_][A-Z0-9_]*=' .env.example | tr -d '=' | sort -u)
 # shellcheck disable=SC2016 # literal ${...} patterns, not expansions
 in_templates=$(grep -rhoE '\$\{[A-Z_][A-Z0-9_]*\}' nginx/templates | tr -d '${}' | sort -u)
 # shellcheck disable=SC2016
-in_compose=$(grep -hoE '\$\{[A-Z_][A-Z0-9_]*' docker-compose*.yml | tr -d '${' | sort -u)
+in_compose=$( (grep -hoE '\$\{[A-Z_][A-Z0-9_]*' docker-compose*.yml || test "$?" -eq 1) | tr -d '${' | sort -u)
 
 status=0
 

@@ -5,12 +5,12 @@ HTTP 200
 header "Content-Type" == "application/json"
 jsonpath "$.status" == "ok"
 jsonpath "$.service" == "uye-edge"
-header "Strict-Transport-Security" exists
 
 GET https://demo.localhost/healthz
 HTTP 200
 [Asserts]
 jsonpath "$.status" == "ok"
+header "Strict-Transport-Security" exists
 
 GET http://localhost/healthz
 HTTP 200

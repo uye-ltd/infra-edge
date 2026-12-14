@@ -1,4 +1,4 @@
-# press.localhost is routed to its own upstream, never to go-gateway or demo.
+# press.localhost is routed to its own upstream.
 GET https://press.localhost/reviews/some-slug
 HTTP 200
 [Captures]
