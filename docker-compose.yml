@@ -1,5 +1,4 @@
-# Fixed project name: the release executor, scripts/certbot-renew.sh and manual
-# commands must all address the same project, whatever the checkout directory is called.
+# Fixed project name for local Compose commands.
 name: infra-edge
 
 services:
@@ -57,35 +56,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
-
-  # ---------------------------------------------------------------------------
-  # DNS-01 permits issuance before Caddy releases ports 80/443.
-  # The credentials file stays outside this checkout and is never mounted in nginx.
-  # ---------------------------------------------------------------------------
-  certbot:
-    image: certbot/dns-cloudflare:v5.8.0
-    container_name: uye-certbot
-    volumes:
-      - certbot_certs:/etc/letsencrypt
-      - ${EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH:-/tmp/infra-edge-cloudflare.ini}:/run/secrets/cloudflare.ini:ro
-    # Keep the existing certificate lineage when the set of sites changes.
-    command: >
-      certonly --dns-cloudflare
-      --dns-cloudflare-credentials /run/secrets/cloudflare.ini
-      --cert-name edge-sites
-      --email ${CERTBOT_EMAIL}
-      --agree-tos
-      --no-eff-email
-      --non-interactive
-      --keep-until-expiring
-      --renew-with-new-domains
-      -d navidrome.uye.rocks
-      -d filebrowser.uye.rocks
-      -d portainer.uye.rocks
-      -d press.uye.rocks
-      -d grafana.uye.rocks
-    profiles:
-      - certbot
 
 # ---------------------------------------------------------------------------
 # Named volumes

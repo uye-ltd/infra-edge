@@ -29,7 +29,6 @@ Browser / Client
 uye-edge/
 ├── Dockerfile
 ├── docker-compose.yml          # Production compose
-├── docker-compose.production.yml # Production host-network overlay
 ├── docker-compose.local.yml    # Local overrides (local build, local cert, stub upstream)
 ├── Makefile                    # Local shortcuts (`make help`)
 ├── .env.example                # All supported environment variables (the only tracked .env*)
@@ -51,18 +50,15 @@ uye-edge/
 │       └── app.conf.template   # Starting point for a new application site
 ├── scripts/
 │   ├── init-local-env.sh       # Local: generate .env.local from .env.example
-│   ├── generate-local-certs.sh # Local: certs/local/ via mkcert (fallback: openssl)
-│   ├── certbot-renew.sh        # Production: renew Let's Encrypt certs + reload
-│   └── healthcheck.sh          # Manual health probe
+│   └── generate-local-certs.sh # Local: certs/local/ via mkcert (fallback: openssl)
 ├── local/
 │   ├── demo-stub.conf          # upstream stub for the demo site
 │   ├── uyepress-stub.conf      # upstream stub for press.localhost
 │   ├── observability/          # local Prometheus / Loki / Alloy / Grafana configs
 │   └── sites/                  # local-only demo.conf
-├── tests/
-│   ├── config/                 # env-var sync, compose config, nginx -t + gixy
-│   └── smoke/                  # hurl smoke tests (`make smoke`)
-└── certbot/                    # Certbot data (mounted as a Docker volume)
+└── tests/
+    ├── config/                 # env-var sync, compose config, nginx -t + gixy
+    └── smoke/                  # hurl smoke tests (`make smoke`)
 ```
 
 ---
@@ -130,7 +126,7 @@ CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an 
 
 `infra-ansible/roles/uye_deploy` installs the host executor, the root-owned Compose manifest (`/etc/uye-deploy/compose/edge.yml`) and environment (`/etc/uye-deploy/secrets/edge.env`). The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. Changes to the Compose manifest or environment require Ansible; nothing from the server checkout is executed on deploy.
 
-Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate issuance and renewal run on the host through the Ansible `edge` role, which calls `scripts/certbot-renew.sh` from the checkout at `/home/ghrunner/infra-edge`.
+Production NGINX uses the host network because Portainer listens on a host-local port. Its existing `infra-edge_certbot_certs` volume is preserved. Certificate issuance and renewal run on the host through the Ansible `edge` role using a dedicated systemd timer.
 
 | Hostname | Backend | Access |
 |---|---|---|
@@ -148,8 +144,6 @@ The server has already passed its Caddy-to-NGINX migration. A bad signature or u
 
 | Variable | Default | Description |
 |---|---|---|
-| `CERTBOT_EMAIL` | — | Email for Let's Encrypt account |
-| `EDGE_CLOUDFLARE_CREDENTIALS_HOST_PATH` | — | Host path to Certbot's restricted Cloudflare credential file |
 | `NGINX_SSL_CERT_PATH` | `/etc/nginx/ssl/live/…/fullchain.pem` | Path to TLS certificate inside container |
 | `NGINX_SSL_KEY_PATH` | `/etc/nginx/ssl/live/…/privkey.pem` | Path to TLS private key |
 | `NGINX_SSL_CHAIN_PATH` | `/etc/nginx/ssl/live/…/chain.pem` | Path to CA chain (for OCSP stapling) |

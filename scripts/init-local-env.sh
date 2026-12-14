@@ -14,7 +14,6 @@ DST="${LOCAL_ENV_FILE:-$ROOT/.env.local}"
 
 # Local overrides — KEY=VALUE, one per line.
 OVERRIDES='
-CERTBOT_EMAIL=local@localhost
 NGINX_SSL_CERT_PATH=/etc/nginx/ssl/cert.pem
 NGINX_SSL_KEY_PATH=/etc/nginx/ssl/key.pem
 NGINX_SSL_CHAIN_PATH=/etc/nginx/ssl/ca.pem
