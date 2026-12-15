@@ -2,7 +2,7 @@
 # Exercise production site templates inside an isolated container network namespace.
 set -eu
 
-for address in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 198.51.100.20; do
+for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 198.51.100.20; do
     ip addr add "$address/32" dev lo
 done
 
@@ -26,6 +26,10 @@ server {
     listen 127.0.0.1:9000;
     return 200 "portainer:$http_host";
 }
+server {
+    listen 192.168.1.15:8088;
+    return 200 "shm:$http_host";
+}
 NGINX
 
 /docker-entrypoint.d/20-envsubst-on-templates.sh >/dev/null
@@ -35,7 +39,7 @@ request() {
     curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
 }
 
-for service in grafana filebrowser portainer; do
+for service in grafana filebrowser portainer shm; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3; do
         body=$(request "https://$host/")

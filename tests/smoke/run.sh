@@ -20,7 +20,7 @@ hurl --test --jobs 1 --cacert "$CACERT" \
     ./*.hurl
 
 echo "==> private sites reject clients outside LAN and WireGuard"
-for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks; do
+for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks; do
     code=$(curl -ksS -o /dev/null -w '%{http_code}' \
         --connect-to "$host:443:$EDGE:443" \
         -H 'X-Forwarded-For: 10.0.0.2' "https://$host/")
