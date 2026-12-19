@@ -27,6 +27,10 @@ server {
     return 200 "portainer:$http_host";
 }
 server {
+    listen 127.0.0.1:8013;
+    return 200 "proxy:$http_host";
+}
+server {
     listen 192.168.1.15:8088;
     return 200 "shm:$http_host";
 }
@@ -39,7 +43,7 @@ request() {
     curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
 }
 
-for service in grafana filebrowser portainer shm; do
+for service in grafana filebrowser portainer shm proxy; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3; do
         body=$(request "https://$host/")
@@ -56,6 +60,14 @@ for service in grafana filebrowser portainer shm; do
         }
     done
 done
+
+host=proxy.uye.rocks
+source=192.168.1.20
+status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
+[ "$status" = 403 ] || {
+    echo "FAIL: $host exposes /metrics (HTTP $status)" >&2
+    exit 1
+}
 
 host=grafana.uye.rocks
 source=192.168.1.20
