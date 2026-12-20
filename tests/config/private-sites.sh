@@ -87,8 +87,8 @@ headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "ht
 
 host=lexikon.uye.rocks
 source=10.0.0.4
-body=$(request -H "Host: $host:443" "https://$host/api/v1/words?limit=1")
-[ "$body" = "$host:443:https:/api/v1/words?limit=1" ]
+body=$(request "https://$host/api/v1/words?limit=1")
+[ "$body" = "$host:https:/api/v1/words?limit=1" ]
 status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
 [ "$status" = 403 ]
 

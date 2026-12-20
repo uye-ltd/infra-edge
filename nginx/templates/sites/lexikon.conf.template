@@ -6,11 +6,11 @@ server {
     ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
     include /etc/nginx/snippets/private-sites-access.conf;
 
-    proxy_set_header Host $http_host;
+    proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Forwarded-Port $server_port;
     proxy_set_header X-Request-ID $request_id;
 
