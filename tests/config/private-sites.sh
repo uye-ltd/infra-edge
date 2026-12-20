@@ -31,8 +31,16 @@ server {
     return 200 "proxy:$http_host";
 }
 server {
-    listen 192.168.1.15:8088;
+    listen 127.0.0.1:8088;
     return 200 "shm:$http_host";
+}
+server {
+    listen 127.0.0.1:8014;
+    return 200 "$http_host:$http_x_forwarded_proto:$request_uri";
+}
+server {
+    listen 127.0.0.1:8015;
+    return 200 "lexikon:$http_host";
 }
 NGINX
 
@@ -43,7 +51,7 @@ request() {
     curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
 }
 
-for service in grafana filebrowser portainer shm proxy; do
+for service in grafana filebrowser portainer shm proxy lexikon; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4; do
         body=$(request "https://$host/")
@@ -76,5 +84,12 @@ headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "ht
     echo 'FAIL: Grafana Live did not forward Host, Upgrade and Connection' >&2
     exit 1
 }
+
+host=lexikon.uye.rocks
+source=10.0.0.4
+body=$(request -H "Host: $host:443" "https://$host/api/v1/words?limit=1")
+[ "$body" = "$host:443:https:/api/v1/words?limit=1" ]
+status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
+[ "$status" = 403 ]
 
 echo 'private site routing and source restrictions: OK'
