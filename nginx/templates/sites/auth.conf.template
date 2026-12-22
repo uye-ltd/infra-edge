@@ -1,0 +1,21 @@
+# Keycloak (infra-keycloak). LAN and WireGuard only; the whole site stays private.
+#
+# Keycloak trusts X-Forwarded-* from any peer. conf.d/proxy-params.conf overwrites them; do not add
+# proxy_set_header here, it would drop those headers. Keycloak sends its own security headers (HSTS,
+# CSP, X-Frame-Options), and its consoles need same-origin frames, so no headers snippet is included.
+server {
+    include /etc/nginx/snippets/tls.conf;
+    server_name auth.uye.rocks;
+    ssl_certificate ${NGINX_SSL_CERT_PATH};
+    ssl_certificate_key ${NGINX_SSL_KEY_PATH};
+    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
+    include /etc/nginx/snippets/private-sites-access.conf;
+
+    # Error log lines quote the full request with login codes and tokens, and their format is fixed.
+    # Failed requests are still in the access log with status and upstream_status.
+    error_log /var/log/nginx/error.log crit;
+
+    location / {
+        proxy_pass http://127.0.0.1:8016;
+    }
+}
