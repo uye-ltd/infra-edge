@@ -17,7 +17,14 @@ done
 cat > /etc/nginx/local-sites/private-test-backends.conf <<'NGINX'
 server {
     listen 127.0.0.1:4533;
-    return 200 "navidrome:$http_host";
+
+    location / {
+        return 200 "navidrome:$http_host";
+    }
+
+    location = /client-headers {
+        return 200 "$http_x_real_ip|$http_x_forwarded_for|$http_true_client_ip|$http_remote_user";
+    }
 }
 server {
     listen 127.0.0.1:4534;
@@ -185,6 +192,10 @@ for path in /app/ /app/manifest.webmanifest /app/favicon-missing.png /app/mstile
     body=$(request "https://$host$path") || fail "$host: $path request failed"
     [ "$body" = "navidrome:$host" ] || fail "$host: $path did not reach Navidrome: '$body'"
 done
+# Navidrome trusts the edge for the client address.
+body=$(request -H 'X-Real-IP: 203.0.113.9' -H 'X-Forwarded-For: 203.0.113.9' -H 'True-Client-IP: 203.0.113.9' \
+    -H 'Remote-User: admin' "https://$host/client-headers") || fail "$host: request with client headers failed"
+[ "$body" = "$source|$source||" ] || fail "$host passed client identity headers on: '$body'"
 
 source=10.0.0.2
 for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
