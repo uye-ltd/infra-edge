@@ -30,6 +30,10 @@ server {
         return 200 "grafana:$http_host";
     }
 
+    location = /login/generic_oauth {
+        return 444;
+    }
+
     location = /api/live/ws {
         return 200 "$http_host:$http_upgrade:$http_connection";
     }
@@ -60,7 +64,35 @@ server {
     listen 127.0.0.1:8015;
     return 200 "lexikon:$http_host";
 }
+server {
+    listen 127.0.0.1:8016;
+
+    location / {
+        return 200 "auth:$http_host";
+    }
+
+    location = /forwarded {
+        return 200 "$http_x_forwarded_for|$http_x_forwarded_proto|$http_x_forwarded_host|$http_x_forwarded_port|$http_x_forwarded_prefix|$http_forwarded";
+    }
+
+    # 28 KB of response headers, more than a Keycloak login sends.
+    location = /large-headers {
+        add_header Set-Cookie "A=$x3500$x3500";
+        add_header Set-Cookie "B=$x3500$x3500";
+        add_header Set-Cookie "C=$x3500$x3500";
+        add_header X-Location "https://auth.uye.rocks/$x3500$x3500";
+        return 200 "large";
+    }
+
+    # Closes the connection, so the edge logs an upstream error.
+    location = /broken {
+        return 444;
+    }
+}
 NGINX
+# shellcheck disable=SC2016 # an nginx variable
+printf 'map "" $x3500 { default "%s"; }\n' "$(head -c 3500 /dev/zero | tr '\0' x)" \
+    >>/etc/nginx/local-sites/private-test-backends.conf
 
 /docker-entrypoint.d/20-envsubst-on-templates.sh >/dev/null
 
@@ -83,7 +115,7 @@ request() {
     curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
 }
 
-for service in grafana filebrowser portainer shm proxy lexikon; do
+for service in grafana filebrowser portainer shm proxy lexikon auth; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4; do
         body=$(request "https://$host/") || fail "$host: request from $source failed"
@@ -155,12 +187,45 @@ request -o /dev/null "https://$host/?auth=secret" || fail "$host: request with a
 request -o /dev/null -H "Referer: https://$host/?token=secret" "https://$host/" || fail "$host: request with Referer failed"
 request -o /dev/null "https://$host/?page=visible" || fail "$host: request with page= failed"
 
+# Keycloak trusts forwarding headers, so the client's own values must not get through.
+host=auth.uye.rocks
+source=10.0.0.3
+body=$(request -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' \
+    -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' -H 'Forwarded: for=203.0.113.9;host=evil.example' \
+    "https://$host/forwarded") || fail "$host: request with forwarding headers failed"
+[ "$body" = "$source|https|$host|443||" ] || fail "$host passed client forwarding headers on: '$body'"
+status=$(request -D /tmp/headers -o /dev/null -w '%{http_code}' "https://$host/large-headers") || fail "$host: large headers failed"
+size=$(wc -c </tmp/headers)
+if [ "$status" != 200 ] || [ "$size" -lt 28000 ]; then
+    fail "$host does not pass large response headers (HTTP $status, $size bytes)"
+fi
+
+# Login codes and tokens must stay out of both logs, also when the upstream fails, when access is
+# denied, on plain HTTP and with a percent-encoded parameter name.
+request -o /dev/null "https://$host/realms/uye-internal/login-actions/action-token?key=hidden-value" || fail "$host: request failed"
+request -o /dev/null "https://$host/broken?session_code=hidden-value" || fail "$host: broken upstream request failed"
+request -o /dev/null -H "Referer: https://$host/realms/x?id_token_hint=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/realms/x?code=hidden-value' || fail "$host: HTTP request failed"
+source=198.51.100.20
+request -o /dev/null "https://$host/realms/x?code=hidden-value" || fail "$host: denied request failed"
+host=grafana.uye.rocks
+request -o /dev/null "https://$host/login/generic_oauth?code=hidden-value" || fail "$host: denied callback failed"
+source=10.0.0.3
+request -o /dev/null "https://$host/login/generic_oauth?state=x&%63ode=hidden-value" || fail "$host: callback failed"
+request -o /dev/null "https://$host//login/generic_oauth?code=hidden-value" || fail "$host: callback failed"
+request -o /dev/null -H "Referer: https://$host/login/generic_oauth?code=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+request -o /dev/null "https://$host/d/uye-home?from=visible-value" || fail "$host: dashboard request failed"
+
 # Quitting flushes the buffered access log.
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
+grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
+[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 9 ] || fail 'login requests are missing from the access log'
+grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
 if grep -qE '(auth|token)=secret' "$log"; then
     fail 'credentials from the query string or Referer reached the access log'
 fi
+if grep -F 'hidden-value' "$log" >&2; then fail 'a login code or token reached the log'; fi
 
 echo 'production site routing, restrictions, headers, body limits and log redaction: OK'

@@ -12,6 +12,13 @@ server {
         proxy_pass http://127.0.0.1:3000;
     }
 
+    # Keycloak sends the browser back here with a login code. Error log lines quote the full request,
+    # so only the access log, which redacts it, records failures.
+    location = /login/generic_oauth {
+        error_log /var/log/nginx/error.log crit;
+        proxy_pass http://127.0.0.1:3000;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:3000;
     }
