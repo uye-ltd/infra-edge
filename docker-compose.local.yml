@@ -14,7 +14,7 @@
 #
 # "local" is the developer machine; "dev" is reserved for a future shared dev server.
 #
-# Requires Docker Compose >= 2.24 for the !override / !reset merge tags:
+# Requires Docker Compose >= 2.24 for the !override merge tag:
 # plain lists (env_file, profiles) are merged with the base file, not replaced.
 
 services:
