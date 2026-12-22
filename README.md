@@ -131,7 +131,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 
 | Hostname | Backend | Access |
 |---|---|---|
-| `navidrome.uye.rocks` | `127.0.0.1:4533` | public |
+| `navidrome.uye.rocks` | `127.0.0.1:4533`; custom icons and login background: `127.0.0.1:4534` | public |
 | `grafana.uye.rocks` | `127.0.0.1:3000` | LAN and WireGuard |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | LAN and WireGuard |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | LAN and WireGuard |

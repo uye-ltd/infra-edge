@@ -92,7 +92,7 @@ uye-edge/
 │   │   ├── https-server.conf.template   → generated/https-server.conf  (:443 default server, unknown hosts → 444)
 │   │   └── sites/                       # one file per application
 │   │       ├── auth.conf.template       → LAN/VPN-only site (Keycloak)
-│   │       ├── navidrome.conf.template  → public site
+│   │       ├── navidrome.conf.template  → public site; icons from navidrome-hub's static container
 │   │       ├── filebrowser.conf.template → LAN/VPN-only site
 │   │       ├── portainer.conf.template  → LAN/VPN-only site
 │   │       ├── grafana.conf.template    → LAN/VPN-only site

@@ -20,6 +20,22 @@ server {
     return 200 "navidrome:$http_host";
 }
 server {
+    listen 127.0.0.1:4534;
+
+    location / {
+        return 200 "navidrome-static:$uri";
+    }
+
+    location = /app/favicon-missing.png {
+        return 404;
+    }
+
+    # Closes the connection, like a stopped container.
+    location = /app/mstile-down.png {
+        return 444;
+    }
+}
+server {
     listen 127.0.0.1:8012;
     return 200 "uyepress:$http_host";
 }
@@ -161,6 +177,14 @@ host=navidrome.uye.rocks
 source=198.51.100.20
 body=$(request "https://$host/") || fail "$host: request from $source failed"
 [ "$body" = "navidrome:$host" ] || fail "$host did not serve $source: '$body'"
+for path in /app/favicon-32x32.png /app/safari-pinned-tab.svg /static/images_/uye_bg.webp; do
+    body=$(request "https://$host$path") || fail "$host: $path request failed"
+    [ "$body" = "navidrome-static:$path" ] || fail "$host: $path is not the custom file: '$body'"
+done
+for path in /app/ /app/manifest.webmanifest /app/favicon-missing.png /app/mstile-down.png; do
+    body=$(request "https://$host$path") || fail "$host: $path request failed"
+    [ "$body" = "navidrome:$host" ] || fail "$host: $path did not reach Navidrome: '$body'"
+done
 
 source=10.0.0.2
 for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
