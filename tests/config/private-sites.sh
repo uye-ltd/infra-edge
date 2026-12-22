@@ -88,6 +88,22 @@ server {
     return 200 "lexikon:$http_host";
 }
 server {
+    listen 127.0.0.1:32400;
+
+    location / {
+        return 200 "plex:$http_host:$http_x_forwarded_for";
+    }
+
+    location = /:/websockets/notifications {
+        return 200 "$http_upgrade:$http_connection";
+    }
+
+    # Closes the connection, so the edge logs an upstream error.
+    location = /:/broken {
+        return 444;
+    }
+}
+server {
     listen 127.0.0.1:8016;
 
     location / {
@@ -156,6 +172,26 @@ for service in grafana filebrowser portainer shm proxy lexikon auth; do
     done
 done
 
+# Plex is also open to friends' devices (10.0.1.0/24), which the loop above keeps out elsewhere.
+host=plex.uye.rocks
+for source in 192.168.1.20 10.0.0.2 10.0.1.4; do
+    body=$(request -H 'X-Forwarded-For: 127.0.0.1' "https://$host/") || fail "$host: request from $source failed"
+    [ "$body" = "plex:$host:$source" ] || fail "$host: request from $source reached Plex as '$body'"
+done
+for source in 127.0.0.1 198.51.100.20; do
+    status=$(request -H 'X-Forwarded-For: 10.0.1.4' -o /dev/null -w '%{http_code}' "https://$host/") || fail "$host: request from $source failed"
+    [ "$status" = 403 ] || fail "$host returned $status to $source"
+done
+source=10.0.1.4
+body=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "https://$host/:/websockets/notifications?X-Plex-Token=hidden-value") ||
+    fail "$host: WebSocket request failed"
+[ "$body" = 'websocket:upgrade' ] || fail "$host did not forward the WebSocket upgrade: '$body'"
+request -o /dev/null "https://$host/library/parts/1/file.flac?download=0&X-Plex-Token=hidden-value" || fail "$host: request failed"
+request -o /dev/null "https://$host/:/broken?X-Plex-Token=hidden-value" || fail "$host: broken upstream request failed"
+request -o /dev/null -H "Referer: https://$host/web/?X-Plex-Token=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+source=198.51.100.20
+request -o /dev/null "https://$host/?X-Plex-Token=hidden-value" || fail "$host: denied request failed"
+
 host=proxy.uye.rocks
 source=192.168.1.20
 status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics") || fail "$host: /metrics request failed"
@@ -199,7 +235,7 @@ body=$(request -H 'X-Real-IP: 203.0.113.9' -H 'X-Forwarded-For: 203.0.113.9' -H 
 
 source=10.0.0.2
 for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
-    proxy.uye.rocks lexikon.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
+    proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
     headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
     for header in Strict-Transport-Security X-Request-ID; do
         count=$(printf '%s\n' "$headers" | grep -ci "^$header:" || true)
@@ -255,7 +291,7 @@ request -o /dev/null "https://$host/d/uye-home?from=visible-value" || fail "$hos
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
 grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
-[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 9 ] || fail 'login requests are missing from the access log'
+[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 13 ] || fail 'login requests are missing from the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
 if grep -qE '(auth|token)=secret' "$log"; then

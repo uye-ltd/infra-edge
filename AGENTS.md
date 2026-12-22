@@ -97,6 +97,7 @@ uye-edge/
 │   │       ├── portainer.conf.template  → LAN/VPN-only site
 │   │       ├── grafana.conf.template    → LAN/VPN-only site
 │   │       ├── lexikon.conf.template    → LAN/VPN-only site
+│   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
 │   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP
