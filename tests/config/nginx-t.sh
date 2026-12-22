@@ -18,7 +18,8 @@ cd "$ROOT"
 #                         own headers and intentionally drop security headers
 #   hsts_header           reported for the :80 / :443 default servers, which
 #                         never serve a site; sites get HSTS from
-#                         snippets/security-headers.conf (checked by smoke tests)
+#                         snippets/common-headers.conf (checked for every
+#                         production site by private-sites.sh)
 GIXY_SKIPS=add_header_redefinition,hsts_header
 
 IMAGE=uye-edge:test
