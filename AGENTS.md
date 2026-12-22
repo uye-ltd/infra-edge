@@ -265,6 +265,8 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `X-Forwarded-For` is set to `$remote_addr`, ignoring client-supplied chains. VPN access checks use `$remote_addr` directly.
 - `X-Forwarded-Prefix` and `Forwarded` are cleared. Keycloak trusts all `X-Forwarded-*` headers from
   the edge and builds internal URLs from the prefix.
+- `True-Client-IP` and `Remote-User` are cleared. Navidrome trusts the edge and prefers the first one
+  to `X-Real-IP` for its login limit; the second is a common login header of authenticating proxies.
 - `proxy_hide_header X-Powered-By` and `proxy_hide_header Server` — prevents the upstream from leaking its technology stack in responses.
 - `proxy_hide_header X-Request-ID` — sites send the edge's own ID; an upstream copy would reach the client twice.
 - `proxy_max_temp_file_size 0` — responses are never spooled to disk: `/var/cache/nginx` is a tmpfs (RAM), so a slow client on a large download would pin memory. Past the in-memory buffers, nginx reads the upstream at the client's pace.
