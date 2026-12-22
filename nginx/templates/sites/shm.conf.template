@@ -3,8 +3,8 @@ server {
     server_name shm.uye.rocks;
     ssl_certificate ${NGINX_SSL_CERT_PATH};
     ssl_certificate_key ${NGINX_SSL_KEY_PATH};
-    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
     include /etc/nginx/snippets/private-sites-access.conf;
+    include /etc/nginx/snippets/common-headers.conf;
 
     location / {
         proxy_pass http://127.0.0.1:8088;

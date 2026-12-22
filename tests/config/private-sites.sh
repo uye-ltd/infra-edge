@@ -1,5 +1,8 @@
 #!/bin/sh
-# Exercise production site templates inside an isolated container network namespace.
+# Exercise all production site templates inside an isolated container network
+# namespace: routing, private-site source restrictions, the public Navidrome
+# site, common headers, request body limits and credential redaction in the
+# access log. Run by nginx-t.sh.
 set -eu
 
 fail() {
@@ -12,6 +15,30 @@ for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 
 done
 
 cat > /etc/nginx/local-sites/private-test-backends.conf <<'NGINX'
+server {
+    listen 127.0.0.1:4533;
+    return 200 "navidrome:$http_host";
+}
+server {
+    listen 127.0.0.1:4534;
+
+    location / {
+        return 200 "navidrome-static:$uri";
+    }
+
+    location = /app/favicon-missing.png {
+        return 404;
+    }
+
+    # Closes the connection, like a stopped container.
+    location = /app/mstile-down.png {
+        return 444;
+    }
+}
+server {
+    listen 127.0.0.1:8012;
+    return 200 "uyepress:$http_host";
+}
 server {
     listen 127.0.0.1:3000;
 
@@ -37,6 +64,8 @@ server {
 }
 server {
     listen 127.0.0.1:8013;
+    # Like the real service: the edge must not pass a second X-Request-ID on.
+    add_header X-Request-ID upstream-id;
     return 200 "proxy:$http_host";
 }
 server {
@@ -105,14 +134,14 @@ request() {
 for service in grafana filebrowser portainer shm proxy lexikon auth; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4; do
-        body=$(request "https://$host/")
+        body=$(request "https://$host/") || fail "$host: request from $source failed"
         [ "$body" = "$service:$host" ] || {
             echo "FAIL: $host did not route $source to $service" >&2
             exit 1
         }
     done
     for source in 127.0.0.1 10.0.1.4 198.51.100.20; do
-        status=$(request -H 'X-Forwarded-For: 10.0.0.2' -o /dev/null -w '%{http_code}' "https://$host/")
+        status=$(request -H 'X-Forwarded-For: 10.0.0.2' -o /dev/null -w '%{http_code}' "https://$host/") || fail "$host: request from $source failed"
         [ "$status" = 403 ] || {
             echo "FAIL: $host returned $status to $source" >&2
             exit 1
@@ -122,7 +151,7 @@ done
 
 host=proxy.uye.rocks
 source=192.168.1.20
-status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
+status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics") || fail "$host: /metrics request failed"
 [ "$status" = 403 ] || {
     echo "FAIL: $host exposes /metrics (HTTP $status)" >&2
     exit 1
@@ -130,7 +159,7 @@ status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
 
 host=grafana.uye.rocks
 source=192.168.1.20
-headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "https://$host/api/live/ws")
+headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "https://$host/api/live/ws") || fail 'Grafana Live request failed'
 [ "$headers" = "$host:websocket:upgrade" ] || {
     echo 'FAIL: Grafana Live did not forward Host, Upgrade and Connection' >&2
     exit 1
@@ -138,10 +167,49 @@ headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "ht
 
 host=lexikon.uye.rocks
 source=10.0.0.4
-body=$(request "https://$host/api/v1/words?limit=1")
-[ "$body" = "$host:https:/api/v1/words?limit=1" ]
-status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics")
-[ "$status" = 403 ]
+body=$(request "https://$host/api/v1/words?limit=1") || fail "$host: API request failed"
+[ "$body" = "$host:https:/api/v1/words?limit=1" ] || fail "$host: API route returned '$body'"
+status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics") || fail "$host: /metrics request failed"
+[ "$status" = 403 ] || fail "$host exposes /metrics (HTTP $status)"
+
+# Navidrome is public.
+host=navidrome.uye.rocks
+source=198.51.100.20
+body=$(request "https://$host/") || fail "$host: request from $source failed"
+[ "$body" = "navidrome:$host" ] || fail "$host did not serve $source: '$body'"
+for path in /app/favicon-32x32.png /app/safari-pinned-tab.svg /static/images_/uye_bg.webp; do
+    body=$(request "https://$host$path") || fail "$host: $path request failed"
+    [ "$body" = "navidrome-static:$path" ] || fail "$host: $path is not the custom file: '$body'"
+done
+for path in /app/ /app/manifest.webmanifest /app/favicon-missing.png /app/mstile-down.png; do
+    body=$(request "https://$host$path") || fail "$host: $path request failed"
+    [ "$body" = "navidrome:$host" ] || fail "$host: $path did not reach Navidrome: '$body'"
+done
+
+source=10.0.0.2
+for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
+    proxy.uye.rocks lexikon.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
+    headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
+    for header in Strict-Transport-Security X-Request-ID; do
+        count=$(printf '%s\n' "$headers" | grep -ci "^$header:" || true)
+        [ "$count" = 1 ] || fail "$host sent $header $count times, expected once"
+    done
+done
+
+# 11 MiB is over the global 10m body limit.
+head -c 11534336 /dev/zero >/tmp/upload
+for service in filebrowser:200 portainer:200 navidrome:413; do
+    host="${service%:*}.uye.rocks"
+    expected=${service#*:}
+    status=$(request -o /dev/null -w '%{http_code}' --data-binary @/tmp/upload "https://$host/") ||
+        fail "$host: upload request failed"
+    [ "$status" = "$expected" ] || fail "$host returned $status to an 11 MiB POST, expected $expected"
+done
+
+host=filebrowser.uye.rocks
+request -o /dev/null "https://$host/?auth=secret" || fail "$host: request with auth= failed"
+request -o /dev/null -H "Referer: https://$host/?token=secret" "https://$host/" || fail "$host: request with Referer failed"
+request -o /dev/null "https://$host/?page=visible" || fail "$host: request with page= failed"
 
 # Keycloak trusts forwarding headers, so the client's own values must not get through.
 host=auth.uye.rocks
@@ -176,8 +244,12 @@ request -o /dev/null "https://$host/d/uye-home?from=visible-value" || fail "$hos
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
 grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
-[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 8 ] || fail 'login requests are missing from the access log'
+[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 9 ] || fail 'login requests are missing from the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
+grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
+if grep -qE '(auth|token)=secret' "$log"; then
+    fail 'credentials from the query string or Referer reached the access log'
+fi
 if grep -F 'hidden-value' "$log" >&2; then fail 'a login code or token reached the log'; fi
 
-echo 'private site routing, source restrictions, forwarding headers and log redaction: OK'
+echo 'production site routing, restrictions, headers, body limits and log redaction: OK'

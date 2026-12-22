@@ -3,7 +3,7 @@
 #
 # Fails when:
 #   - a ${VAR} used in nginx/templates/** is missing from .env.example
-#     (it would render as an empty string and break `nginx -t` for every site);
+#     (it would stay a literal ${VAR} and break `nginx -t` for every site);
 #   - a variable in .env.example is referenced nowhere (templates or compose files).
 set -euo pipefail
 

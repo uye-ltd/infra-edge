@@ -16,7 +16,6 @@ DST="${LOCAL_ENV_FILE:-$ROOT/.env.local}"
 OVERRIDES='
 NGINX_SSL_CERT_PATH=/etc/nginx/ssl/cert.pem
 NGINX_SSL_KEY_PATH=/etc/nginx/ssl/key.pem
-NGINX_SSL_CHAIN_PATH=/etc/nginx/ssl/ca.pem
 APP_UYEPRESS_DOMAIN=press.localhost
 APP_UYEPRESS_UPSTREAM_HOST=uyepress-stub
 APP_UYEPRESS_UPSTREAM_PORT=80

@@ -2,7 +2,7 @@
 # uye-edge
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
-Keycloak, Grafana, Filebrowser, Portainer and uyepress.
+Keycloak, Grafana, Filebrowser, Portainer, uyepress, Lexikon, SHM and proxy-service.
 
 ```
 Browser / Client
@@ -18,7 +18,8 @@ Browser / Client
 │  - X-Request-ID tracing │
 └──────────┬──────────────┘
            ├──▶ Navidrome / uyepress (public)
-           └──▶ Keycloak / Grafana / Filebrowser / Portainer / proxy-service (LAN and WireGuard)
+           └──▶ Keycloak / Grafana / Filebrowser / Portainer / Lexikon / SHM /
+                proxy-service (LAN and WireGuard)
 ```
 
 ---
@@ -28,7 +29,7 @@ Browser / Client
 ```
 uye-edge/
 ├── Dockerfile
-├── docker-compose.yml          # Production compose
+├── docker-compose.yml          # Base compose file for local development
 ├── docker-compose.local.yml    # Local overrides (local build, local cert, stub upstream)
 ├── Makefile                    # Local shortcuts (`make help`)
 ├── .env.example                # All supported environment variables (the only tracked .env*)
@@ -38,14 +39,14 @@ uye-edge/
 │   │   ├── logging.conf        # JSON access log format
 │   │   ├── gzip.conf           # Gzip compression settings
 │   │   ├── security.conf       # UA filtering, method blocking, maps
-│   │   ├── ssl-params.conf     # TLS protocols, ciphers, OCSP stapling
+│   │   ├── ssl-params.conf     # TLS protocols, ciphers, session cache
 │   │   └── proxy-params.conf   # Upstream headers, buffering, timeouts
-│   ├── snippets/               # Shared server/location includes (headers, guard rails, health, errors, TLS)
+│   ├── snippets/               # Shared server/location includes (headers, access list, guard rails, health, errors, TLS)
 │   ├── templates/              # envsubst templates → /etc/nginx/generated/ at startup
 │   │   ├── rate-limit.conf.template
 │   │   ├── http-server.conf.template   # :80 default server (health, redirect)
 │   │   ├── https-server.conf.template  # :443 default server (unknown hosts → 444)
-│   │   └── sites/                      # Five production site templates
+│   │   └── sites/                      # Nine production site templates
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new application site
 ├── scripts/
@@ -57,7 +58,7 @@ uye-edge/
 │   ├── observability/          # local Prometheus / Loki / Alloy / Grafana configs
 │   └── sites/                  # local-only demo.conf
 └── tests/
-    ├── config/                 # env-var sync, compose config, nginx -t + gixy
+    ├── config/                 # env-var sync, compose config, nginx -t + gixy, private-sites.sh
     └── smoke/                  # hurl smoke tests (`make smoke`)
 ```
 
@@ -66,7 +67,7 @@ uye-edge/
 ## Quick start (local)
 
 Environments: **local** = developer machine, **dev** = reserved for a future shared
-dev server, **production** = `docker-compose.yml` + `.env`.
+dev server, **production** = Compose manifest and environment supplied by Ansible.
 
 ### 1. One-time setup
 ```bash
@@ -110,7 +111,7 @@ Other targets: `make reload` (static config), `make restart` (templates), `make 
 ```bash
 make hooks         # one-time: git hooks (lint on commit, nginx -t + gixy on push)
 make lint          # shellcheck, hadolint, yamllint, dotenv-linter, env/compose checks
-make test-config   # nginx -t + gixy for production and local env (Docker only)
+make test-config   # nginx -t + gixy for both envs, site behaviour checks (Docker only)
 make smoke         # hurl smoke tests against the running local stack
 make test          # test-config + up + smoke
 ```
@@ -122,7 +123,7 @@ hooks, `make test-config` and `make init up smoke` on every PR and push to `main
 
 ## Production release
 
-CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an OCI revision label, signs its digest and only then promotes the same digest to `latest`. The GHCR package must be public. CI has no SSH or server deployment credential.
+CI runs lint, configuration and smoke checks, builds a SHA-tagged image with an OCI revision label, signs its digest and only then promotes the same digest to `latest`. Merging to `main` therefore deploys to production. Dependabot proposes only nginx patch releases; moving to a new nginx branch is manual. The GHCR package must be public. CI has no SSH or server deployment credential.
 
 `infra-ansible/roles/uye_deploy` installs the host executor, the root-owned Compose manifest (`/etc/uye-deploy/compose/edge.yml`) and environment (`/etc/uye-deploy/secrets/edge.env`). The executor independently verifies protected `main`, SHA/latest digest agreement, exact cosign identity and image revision before `docker compose up` for the fixed `infra-edge/nginx` target. It checks NGINX health and restores the previous signed digest on a post-update health failure. Changes to the Compose manifest or environment require Ansible; nothing from the server checkout is executed on deploy.
 
@@ -130,13 +131,15 @@ Production NGINX uses the host network because Portainer listens on a host-local
 
 | Hostname | Backend | Access |
 |---|---|---|
-| `navidrome.uye.rocks` | `127.0.0.1:4533` | public |
+| `navidrome.uye.rocks` | `127.0.0.1:4533`; custom icons and login background: `127.0.0.1:4534` | public |
 | `grafana.uye.rocks` | `127.0.0.1:3000` | LAN and WireGuard |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | LAN and WireGuard |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | LAN and WireGuard |
 | `auth.uye.rocks` | `127.0.0.1:8016` | LAN and WireGuard (Keycloak; query strings are not logged) |
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
 | `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
+| `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
+| `lexikon.uye.rocks` | `127.0.0.1:8014` (`/api/`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked) |
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 
@@ -148,7 +151,6 @@ The server has already passed its Caddy-to-NGINX migration. A bad signature or u
 |---|---|---|
 | `NGINX_SSL_CERT_PATH` | `/etc/nginx/ssl/live/…/fullchain.pem` | Path to TLS certificate inside container |
 | `NGINX_SSL_KEY_PATH` | `/etc/nginx/ssl/live/…/privkey.pem` | Path to TLS private key |
-| `NGINX_SSL_CHAIN_PATH` | `/etc/nginx/ssl/live/…/chain.pem` | Path to CA chain (for OCSP stapling) |
 | `APP_UYEPRESS_DOMAIN` | `press.uye.rocks` | uyepress hostname |
 | `APP_UYEPRESS_UPSTREAM_HOST` / `APP_UYEPRESS_UPSTREAM_PORT` | `127.0.0.1` / `8012` | uyepress upstream address |
 | `APP_UYEPRESS_RATE_LIMIT_RATE` | `300r/m` | uyepress site rate limit |
@@ -188,6 +190,9 @@ Logs are written in JSON to the container's stdout (`/var/log/nginx/access.log` 
 - `upstream_response_time` — latency contribution from the upstream application
 - `status`, `request_time`, `remote_addr`, TLS details, and more
 
+Query strings and referrers that carry credentials (`auth`, `token`, `password`, Subsonic `p`/`t`/`s`, …) are logged as `[redacted]`.
+The error log of the other sites is not filtered.
+
 Query strings of `auth.uye.rocks` and of the Grafana login callback carry login codes and tokens.
 The access log shows them as `[redacted]`. Their upstream errors are not in the error log, which
 would quote the full request; look for `upstream_status` in the access log instead.
@@ -195,14 +200,14 @@ would quote the full request; look for `upstream_status` in the access log inste
 ### Distributed tracing
 `X-Request-ID` is generated by nginx (`$request_id`) and:
 1. Forwarded to the upstream application as a proxy header
-2. Returned to the client in the response
+2. Returned to the client in the response by every site except auth (an upstream's own copy is hidden)
 
 ---
 
 ## Horizontal scaling
 
 Declare additional backends in the application's upstream block in
-`nginx/templates/sites/`. Add `least_conn;` to the upstream block for
+`nginx/templates/sites/` (sites that `proxy_pass` to an address need one first). Add `least_conn;` to the upstream block for
 connection-aware balancing.
 
 ### Kubernetes
@@ -213,9 +218,10 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
 ## Security notes
 
 - TLS 1.0 and 1.1 are disabled. Only TLS 1.2 and 1.3 are accepted.
-- HSTS is set with a 2-year max-age and `preload` to prevent downgrade attacks.
-- Empty `User-Agent` and known scanner signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `zgrab`) return `403`.
-- `TRACE` and `TRACK` methods return `405`.
-- Any path segment starting with `.git`, `.env`, `.htaccess`, `.htpasswd`, `.DS_Store` (e.g. `/.git/config`, `/.env.local`) returns `404`.
-- `client_max_body_size` is capped at `10m` in `nginx.conf`. Adjust if your API handles large file uploads.
-- To add IP blocklists, uncomment and populate the `geo $blocked_ip` block in `nginx/conf.d/security.conf` and add `if ($blocked_ip) { return 403; }` to the HTTPS server template.
+- Every site sends HSTS with a 2-year max-age and `preload` to prevent downgrade attacks (on `auth.uye.rocks` Keycloak sends its own). The other security headers are sent only by uyepress and Grafana.
+- On sites that include `guard-rails.conf` (in production, only uyepress):
+  - Empty `User-Agent` and known scanner signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `zgrab`) return `403`.
+  - `TRACE` and `TRACK` methods return `405`.
+  - Any path segment starting with `.git`, `.env`, `.htaccess`, `.htpasswd`, `.DS_Store` (e.g. `/.git/config`, `/.env.local`) returns `404`.
+- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m, Lexikon `/api/` 1m, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
+- To add IP blocklists, uncomment and populate the `geo $blocked_ip` block in `nginx/conf.d/security.conf` and add `if ($blocked_ip) { return 403; }` to `nginx/snippets/guard-rails.conf` (covers only the sites that include it).

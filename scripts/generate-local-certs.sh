@@ -3,8 +3,8 @@
 #
 # Output: ./certs/local/{cert,key,ca}.pem
 #   cert.pem / key.pem — server certificate for every local hostname
-#   ca.pem             — CA that signed cert.pem; used as ssl_trusted_certificate
-#                        and as the CA bundle for clients (curl --cacert, hurl)
+#   ca.pem             — CA that signed cert.pem; the CA bundle for clients
+#                        (curl --cacert, hurl)
 #
 # Uses mkcert when installed (cert is trusted by the system/browsers after
 # `mkcert -install`); otherwise falls back to a self-signed openssl cert

@@ -19,18 +19,6 @@ hurl --test --jobs 1 --cacert "$CACERT" \
     --connect-to "press.localhost:443:$EDGE:443" \
     ./*.hurl
 
-echo "==> private sites reject clients outside LAN and WireGuard"
-for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks proxy.uye.rocks; do
-    code=$(curl -ksS -o /dev/null -w '%{http_code}' \
-        --connect-to "$host:443:$EDGE:443" \
-        -H 'X-Forwarded-For: 10.0.0.2' "https://$host/")
-    if [ "$code" != 403 ]; then
-        echo "FAIL  $host accepted an untrusted client (HTTP $code)" >&2
-        exit 1
-    fi
-    echo "ok    $host rejects forged VPN address"
-done
-
 echo "==> unknown host is dropped (444: connection closed, no response)"
 fail=0
 expect_dropped() {

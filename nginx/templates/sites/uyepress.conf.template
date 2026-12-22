@@ -19,7 +19,6 @@ server {
 
     ssl_certificate         ${NGINX_SSL_CERT_PATH};
     ssl_certificate_key     ${NGINX_SSL_KEY_PATH};
-    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
 
     # Cover uploads: the API accepts up to 25 MiB (the global limit is 10m).
     client_max_body_size 30m;

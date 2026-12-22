@@ -4,9 +4,21 @@ server {
     server_name navidrome.uye.rocks;
     ssl_certificate ${NGINX_SSL_CERT_PATH};
     ssl_certificate_key ${NGINX_SSL_KEY_PATH};
-    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
+    include /etc/nginx/snippets/common-headers.conf;
 
     location / {
+        proxy_pass http://127.0.0.1:4533;
+    }
+
+    # Custom icons and the login background, served by the `static` container of
+    # navidrome-hub. Navidrome answers instead if a file or the container is missing.
+    location ~ ^/(app/(favicon|android-chrome|apple-touch-icon|mstile|safari-pinned-tab\.svg$|browserconfig\.xml$)|static/images_/) {
+        proxy_intercept_errors on;
+        error_page 403 404 502 504 = @navidrome;
+        proxy_pass http://127.0.0.1:4534;
+    }
+
+    location @navidrome {
         proxy_pass http://127.0.0.1:4533;
     }
 }

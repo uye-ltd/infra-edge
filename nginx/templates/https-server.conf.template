@@ -11,7 +11,6 @@ server {
 
     ssl_certificate      ${NGINX_SSL_CERT_PATH};
     ssl_certificate_key  ${NGINX_SSL_KEY_PATH};
-    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
 
     include /etc/nginx/snippets/health.conf;
 
