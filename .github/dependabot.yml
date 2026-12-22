@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /tests/config
+      - /tests/smoke
+    schedule:
+      interval: weekly
+    ignore:
+      # nginx: take patch releases only. Stay on the stable branch and bump
+      # branches by hand, otherwise Dependabot moves us to mainline.
+      # Both spellings: the image is referenced as docker.io/library/nginx.
+      - dependency-name: nginx
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      - dependency-name: library/nginx
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

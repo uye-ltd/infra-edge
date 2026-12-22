@@ -1,4 +1,4 @@
-FROM docker.io/library/nginx:1.27-alpine
+FROM docker.io/library/nginx:1.30.9-alpine
 
 # Links the GHCR package to the repository.
 LABEL org.opencontainers.image.source="https://github.com/uye-ltd/infra-edge"
