@@ -81,7 +81,7 @@ server {
 }
 server {
     listen 127.0.0.1:8014;
-    return 200 "$http_host:$http_x_forwarded_proto:$request_uri";
+    return 200 "backend:$http_host:$http_x_forwarded_proto:$request_uri";
 }
 server {
     listen 127.0.0.1:8015;
@@ -126,6 +126,20 @@ server {
     # Closes the connection, so the edge logs an upstream error.
     location = /broken {
         return 444;
+    }
+}
+NGINX
+# uye-gate has its own file, so that it can be stopped below.
+cat > /etc/nginx/local-sites/private-test-gate.conf <<'NGINX'
+server {
+    listen 127.0.0.1:8017;
+
+    location / {
+        return 200 "gate:$http_host:$request_uri";
+    }
+
+    location = /auth/forwarded {
+        return 200 "$http_x_forwarded_for|$http_x_forwarded_proto|$http_x_forwarded_host|$http_x_forwarded_port|$http_x_forwarded_prefix|$http_forwarded";
     }
 }
 NGINX
@@ -210,10 +224,53 @@ headers=$(request --http1.1 -H 'Upgrade: websocket' -H 'Connection: Upgrade' "ht
 
 host=lexikon.uye.rocks
 source=10.0.0.4
-body=$(request "https://$host/api/v1/words?limit=1") || fail "$host: API request failed"
-[ "$body" = "$host:https:/api/v1/words?limit=1" ] || fail "$host: API route returned '$body'"
-status=$(request -o /dev/null -w '%{http_code}' "https://$host/metrics") || fail "$host: /metrics request failed"
-[ "$status" = 403 ] || fail "$host exposes /metrics (HTTP $status)"
+# expect_body <expected> <what> <curl arguments>...
+expect_body() {
+    expected=$1 what=$2
+    shift 2
+    body=$(request "$@") || fail "$host: $what: request failed"
+    [ "$body" = "$expected" ] || fail "$host: $what: got '$body', expected '$expected'"
+}
+# Only this exact form of an API token goes straight to the backend; everything else passes uye-gate.
+api="https://$host/api/v1/words?limit=1&q=%D1%8F%2F"
+direct="backend:$host:https:/api/v1/words?limit=1&q=%D1%8F%2F"
+gate="gate:$host:/api/v1/words?limit=1&q=%D1%8F%2F"
+expect_body "$gate" 'API of a browser' -H 'Cookie: __Host-uye-session=x' "$api"
+expect_body "$direct" 'API token' -H 'Authorization: Bearer lx_abc' "$api"
+expect_body "$direct" 'API token and a session cookie' -H 'Authorization: Bearer lx_abc' -H 'Cookie: __Host-uye-session=x' "$api"
+expect_body "$direct" 'POST with an API token' -H 'Authorization: Bearer lx_abc' -d x=1 "$api"
+for value in 'Bearer eyJhbGciOi' 'Basic lx_abc' 'Bearer x lx_abc' 'Bearer xBearer lx_abc' 'Bearer' 'lx_abc'; do
+    expect_body "$gate" "Authorization '$value'" -H "Authorization: $value" "$api"
+done
+status=$(request -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer lx_abc' -H 'Authorization: Bearer other' "$api") ||
+    fail "$host: request with two Authorization headers failed"
+[ "$status" = 400 ] || fail "$host accepted two Authorization headers (HTTP $status)"
+expect_body "gate:$host:/auth/login?next=/x" 'login' "https://$host/auth/login?next=/x"
+expect_body "gate:$host:/auth/logout" 'login routes ignore an API token' -X POST -H 'Authorization: Bearer lx_abc' "https://$host/auth/logout"
+
+# The private paths of the gate and the backend, with and without an API token, also hidden behind
+# dot segments and encodings: /metrics is refused, the rest is a page of the web client.
+for auth in 'X-None: 1' 'Authorization: Bearer lx_abc'; do
+    for path in /internal/backchannel-logout /live /ready //internal/backchannel-logout /auth/../internal/backchannel-logout \
+        /api/%2e%2e/internal/backchannel-logout /auth/..%2finternal/backchannel-logout /api/../live '/internal/x?/api/' /API/v1/words; do
+        body=$(request --path-as-is -H "$auth" "https://$host$path") || fail "$host: $path request failed"
+        [ "$body" = "lexikon:$host" ] || fail "$host: $path with '$auth' reached '$body'"
+    done
+    for path in /metrics //metrics /api/../metrics /api/%2e%2e/metrics /auth/..%2fmetrics /%6detrics; do
+        status=$(request --path-as-is -H "$auth" -o /dev/null -w '%{http_code}' "https://$host$path") || fail "$host: $path request failed"
+        [ "$status" = 403 ] || fail "$host exposes /metrics as $path with '$auth' (HTTP $status)"
+    done
+done
+
+# The gate builds its answers from the forwarding headers.
+expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
+    -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
+    -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
+source=198.51.100.20
+for path in /api/v1/words /auth/callback; do
+    status=$(request -H 'Authorization: Bearer lx_abc' -o /dev/null -w '%{http_code}' "https://$host$path") || fail "$host: $path request failed"
+    [ "$status" = 403 ] || fail "$host$path returned $status to $source"
+done
 
 # Navidrome is public.
 host=navidrome.uye.rocks
@@ -253,6 +310,17 @@ for service in filebrowser:200 portainer:200 navidrome:413; do
     [ "$status" = "$expected" ] || fail "$host returned $status to an 11 MiB POST, expected $expected"
 done
 
+# The API of Lexikon accepts 1 MiB on both routes.
+host=lexikon.uye.rocks
+for size in 1048576:200 1048577:413; do
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    for auth in 'X-None: 1' 'Authorization: Bearer lx_abc'; do
+        status=$(request -o /dev/null -w '%{http_code}' -H "$auth" --data-binary @/tmp/upload "https://$host/api/x") ||
+            fail "$host: upload request failed"
+        [ "$status" = "${size#*:}" ] || fail "$host returned $status to ${size%:*} bytes with '$auth'"
+    done
+done
+
 host=filebrowser.uye.rocks
 request -o /dev/null "https://$host/?auth=secret" || fail "$host: request with auth= failed"
 request -o /dev/null -H "Referer: https://$host/?token=secret" "https://$host/" || fail "$host: request with Referer failed"
@@ -287,11 +355,37 @@ request -o /dev/null "https://$host//login/generic_oauth?code=hidden-value" || f
 request -o /dev/null -H "Referer: https://$host/login/generic_oauth?code=hidden-value" "https://$host/" || fail "$host: Referer request failed"
 request -o /dev/null "https://$host/d/uye-home?from=visible-value" || fail "$host: dashboard request failed"
 
+# The callback of uye-gate, also while the gate is down. API tokens and the pages do not need it.
+host=lexikon.uye.rocks
+callback() {
+    request -o /dev/null "https://$host/auth/callback?state=x&code=hidden-value" || fail "$host: callback failed"
+    request -o /dev/null "https://$host//auth/%63allback?st%61te=x&%63ode=hidden-value" || fail "$host: callback failed"
+}
+callback
+request -o /dev/null -H "Referer: https://$host/auth/callback?code=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+source=198.51.100.20
+callback
+source=10.0.0.3
+rm /etc/nginx/local-sites/private-test-gate.conf
+nginx -s reload
+tries=0
+until [ "$(request -o /dev/null -w '%{http_code}' "$api")" = 502 ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || fail "$host: the gate is down, but the API still answers without a token"
+    sleep 0.1
+done
+callback
+expect_body "$direct" 'API token without the gate' -H 'Authorization: Bearer lx_abc' "$api"
+expect_body "lexikon:$host" 'web client without the gate' "https://$host/"
+
 # Quitting flushes the buffered access log.
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
 grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
 [ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 13 ] || fail 'login requests are missing from the access log'
+[ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 7 ] || fail 'login callbacks are missing from the access log'
+grep '"uri":"/auth/callback"' "$log" | grep -q '"status":502' || fail 'a failed login callback is not in the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
 if grep -qE '(auth|token)=secret' "$log"; then
