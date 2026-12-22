@@ -4,7 +4,6 @@ server {
     server_name navidrome.uye.rocks;
     ssl_certificate ${NGINX_SSL_CERT_PATH};
     ssl_certificate_key ${NGINX_SSL_KEY_PATH};
-    ssl_trusted_certificate ${NGINX_SSL_CHAIN_PATH};
 
     location / {
         proxy_pass http://127.0.0.1:4533;

@@ -3,7 +3,7 @@
 #
 # For .env.example (production shape) and a freshly generated local env:
 #   1. run the image's envsubst step with that env;
-#   2. `nginx -t` — expected "ssl_stapling ignored" warnings are filtered (dummy certs are mounted at the paths from the env file, the
+#   2. `nginx -t` (dummy certs are mounted at the paths from the env file, the
 #      upstream hosts are pointed at 127.0.0.1 so they resolve);
 #   3. run gixy (static security analysis) on the rendered config.
 #
@@ -14,14 +14,12 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 # Accepted gixy findings — every skip needs a reason:
-#   resolver_external     resolver 1.1.1.1/8.8.8.8 is used only for OCSP
-#                         stapling (see AGENTS.md, ssl-params.conf)
 #   add_header_redefinition  named error locations (@rate_limited, …) add their
 #                         own headers and intentionally drop security headers
 #   hsts_header           reported for the :80 / :443 default servers, which
 #                         never serve a site; sites get HSTS from
 #                         snippets/security-headers.conf (checked by smoke tests)
-GIXY_SKIPS=resolver_external,add_header_redefinition,hsts_header
+GIXY_SKIPS=add_header_redefinition,hsts_header
 
 IMAGE=uye-edge:test
 GIXY_IMAGE=uye-edge-gixy:test
@@ -48,12 +46,10 @@ check() {
     docker run --rm --env-file "$env_file" \
         -v "$WORK/cert.pem:$(env_value "$env_file" NGINX_SSL_CERT_PATH):ro" \
         -v "$WORK/key.pem:$(env_value "$env_file" NGINX_SSL_KEY_PATH):ro" \
-        -v "$WORK/cert.pem:$(env_value "$env_file" NGINX_SSL_CHAIN_PATH):ro" \
         "$@" \
         --entrypoint sh "$IMAGE" -c '
             /docker-entrypoint.d/20-envsubst-on-templates.sh > /dev/null &&
-            { out=$(nginx -t -q 2>&1) || { echo "$out" >&2; exit 1; }; } &&
-            { echo "$out" | grep -v "ssl_stapling\" ignored" >&2 || true; } &&
+            nginx -t -q &&
             tar -C /etc/nginx -cf - .' | tar -C "$out" -xf -
 
     echo "==> [$name] gixy"
@@ -70,7 +66,6 @@ echo "==> private site routing and source restrictions"
 docker run --rm --network none --cap-add NET_ADMIN --env-file .env.example \
     -v "$WORK/cert.pem:$(env_value .env.example NGINX_SSL_CERT_PATH):ro" \
     -v "$WORK/key.pem:$(env_value .env.example NGINX_SSL_KEY_PATH):ro" \
-    -v "$WORK/cert.pem:$(env_value .env.example NGINX_SSL_CHAIN_PATH):ro" \
     -v "$ROOT/tests/config/private-sites.sh:/private-sites.sh:ro" \
     --entrypoint sh "$IMAGE" /private-sites.sh
 
