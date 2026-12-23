@@ -140,7 +140,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
 | `plex.uye.rocks` | `127.0.0.1:32400` | LAN, WireGuard and friends' devices in `10.0.1.0/24` (query strings are not logged) |
-| `lexikon.uye.rocks` | `127.0.0.1:8014` (`/api/`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked) |
+| `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked) |
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 

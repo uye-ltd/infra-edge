@@ -1,3 +1,10 @@
+# API tokens belong to the Lexikon backend, browser sessions to uye-gate, which drops every
+# Authorization header. This only selects the route: the backend decides about access on both.
+map $http_authorization $lexikon_api {
+    default         http://127.0.0.1:8017;
+    "~^Bearer lx_"  http://127.0.0.1:8014;
+}
+
 server {
     include /etc/nginx/snippets/tls.conf;
     server_name lexikon.uye.rocks;
@@ -9,13 +16,21 @@ server {
     location /api/ {
         client_max_body_size 1m;
         proxy_read_timeout 30s;
-        proxy_pass http://127.0.0.1:8014;
+        proxy_pass $lexikon_api;
+    }
+
+    # The login callback carries a one-time code. Error log lines quote the full request, so only the
+    # access log, which redacts it, records failures.
+    location /auth/ {
+        error_log /var/log/nginx/error.log crit;
+        proxy_pass http://127.0.0.1:8017;
     }
 
     location = /metrics {
         deny all;
     }
 
+    # Everything else, /internal/ of uye-gate included, is a page of the web client.
     location / {
         proxy_pass http://127.0.0.1:8015;
     }
