@@ -83,6 +83,9 @@ uye-edge/
 │   │   ├── security-headers-base.conf # common-headers.conf + X-Frame-Options, … (no CSP)
 │   │   ├── common-headers.conf # HSTS and X-Request-ID
 │   │   ├── private-sites-access.conf # LAN and WireGuard allow list
+│   │   ├── auth-public.conf    # what the public locations of the Keycloak site share
+│   │   ├── auth-public-access.conf, lexikon-public-access.conf # who may open these sites: private or `allow all;`
+│   │   ├── busy-page.conf      # HTML page for 429 (auth, Lexikon)
 │   │   ├── guard-rails.conf    # $block_ua / $invalid_method checks, /.git* /.env* … → 404
 │   │   ├── health.conf         # /healthz and /nginx-status
 │   │   └── error-pages.conf    # JSON 429 / 5xx / 400 named locations
@@ -91,12 +94,12 @@ uye-edge/
 │   │   ├── http-server.conf.template    → generated/http-server.conf   (:80 redirect and health)
 │   │   ├── https-server.conf.template   → generated/https-server.conf  (:443 default server, unknown hosts → 444)
 │   │   └── sites/                       # one file per application
-│   │       ├── auth.conf.template       → LAN/VPN-only site (Keycloak)
+│   │       ├── auth.conf.template       → Keycloak: pages of realm uye by allow list, the rest LAN/VPN only
 │   │       ├── navidrome.conf.template  → public site; icons from navidrome-hub's static container
 │   │       ├── filebrowser.conf.template → LAN/VPN-only site
 │   │       ├── portainer.conf.template  → LAN/VPN-only site
 │   │       ├── grafana.conf.template    → LAN/VPN-only site
-│   │       ├── lexikon.conf.template    → LAN/VPN-only site; API through uye-gate, API tokens to the backend
+│   │       ├── lexikon.conf.template    → Lexikon with limits; API through uye-gate, API tokens to the backend
 │   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
@@ -213,7 +216,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `worker_processes auto` — nginx auto-detects CPU count; do not hardcode.
 - `worker_rlimit_nofile 65535` — must match or be less than the container's `ulimit -n`.
 - `worker_connections 4096` — max simultaneous connections per worker. Total capacity = workers × 4096.
-- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m, Lexikon `/api/` 1m, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
+- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m, Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
 - Include order: static conf.d/ files first (`logging`, `gzip`, `security`, `ssl-params`, `proxy-params`), then templated files (`rate-limit`, `http-server`, `https-server`), then `generated/sites/*.conf`, then `local-sites/*.conf` (empty outside local). The order within the http block matters only for inheritance; nginx validates all references after full parsing.
 
 ---
@@ -263,6 +266,8 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 ## conf.d/proxy-params.conf — nuances
 
 - `proxy_http_version 1.1` and the `$proxy_connection` map keep normal upstream requests persistent while forwarding WebSocket upgrades.
+- Any other `Upgrade` is dropped. Keycloak speaks HTTP/2 without TLS (`h2c`); after such an upgrade
+  nginx would only copy bytes, and the client could reach every path with its own headers.
 - `X-Forwarded-For` is set to `$remote_addr`, ignoring client-supplied chains. VPN access checks use `$remote_addr` directly.
 - `X-Forwarded-Prefix` and `Forwarded` are cleared. Keycloak trusts all `X-Forwarded-*` headers from
   the edge and builds internal URLs from the prefix.
@@ -307,6 +312,46 @@ The open-source nginx uses passive health checks through `max_fails` and
 
 ---
 
+## Keycloak site (`auth.conf.template`)
+
+- **Allow list.** Outside clients get the locations with `snippets/auth-public.conf`: the login, registration,
+  reset, Google and logout pages of realm `uye`, its account console with the token endpoint, and the login and
+  account themes under `/resources/`. The list comes from the reverse proxy guide of Keycloak and from the requests
+  of the browser tests in `infra-keycloak`. `location /` keeps everything else for LAN and WireGuard: `/admin/`,
+  the realms `master` and `uye-internal`, metrics, discovery and keys (the sites use the internal address), and the
+  endpoints that nobody outside needs (introspection, userinfo, revocation, client registration, device flow,
+  CIBA, PAR, SAML, the token of Google).
+- A path that is missing in the list works on LAN and fails outside, so check a new Keycloak version or a new login
+  page from a mobile network, and look for `403` with `/realms/uye/` or `/resources/` in the access log.
+- **Plain paths only.** nginx decodes `%2f` and resolves `..` before it picks a location, but passes the original path
+  on, and Keycloak ignores `;…` in a segment. `/realms/master/account/..%2f..%2fuye/account/` would otherwise open the
+  account console of `master`. `$auth_plain_path` refuses such paths with 403.
+- **A required action counts as a mail** unless the query string starts exactly as Keycloak writes it for an action
+  without a mail: parameter names can be percent-encoded or repeated.
+
+---
+
+## Rate limits (`auth`, `lexikon`)
+
+The key is `$client_net` from `rate-limit.conf.template`: the IPv4 address or the /64 network of an IPv6 address. The
+values are fixed in the site templates. They also apply on LAN, but not to `location /` of Keycloak.
+
+| Zone | Requests | Rate | Burst |
+|---|---|---|---|
+| `auth_mail` | registration, reset, first login with Google, address confirmation | 1/min | 15 |
+| `auth_login` | password, one-time code, passkey | 10/min | 20 |
+| `auth_pages` | everything Keycloak computes for realm `uye`; one load of the account console takes about 12 | 5/s | 100 |
+| `auth_files` | themes | 10/s | 200 |
+| `lexikon_token` | API with `Bearer lx_…`, valid or not | 120/min | 60 |
+| `lexikon_login` | `/auth/` | 30/min | 20 |
+| `lexikon_general` | pages and API | 10/s | 200 |
+
+`conn_per_net` allows 100 connections (HTTP/2: requests at a time). A registration or a reset takes three to five
+requests of `auth_mail`. `1r/m` is the slowest rate that nginx has, so this limit cannot protect a mailbox or the mail
+quota on its own: the pause between two mails to one account is set in `infra-keycloak`, the total in `uye-mail`.
+
+---
+
 ## Server snippets
 
 ### Security headers and add_header inheritance
@@ -326,7 +371,8 @@ The default servers include none of them.
 that location block has zero `add_header` directives. The named error locations
 `@upstream_error` and `@bad_request` have none, so they inherit the server's
 headers. `@rate_limited` adds `Retry-After`, so it does NOT inherit HSTS and the
-other headers; this is intentional. If you add `add_header` to a regular location
+other headers; this is intentional. `busy-page.conf` is the readable variant for sites with pages of
+their own; an API location there sets its own `error_page 429`. If you add `add_header` to a regular location
 block, also include the site's header snippet inside that location.
 
 ### Per-site CSP
@@ -456,8 +502,10 @@ gixy (static security analysis) on the rendered config. Dummy certs are mounted 
 the paths from each env file and upstream hosts are mapped to 127.0.0.1 with
 `--add-host`, because nginx resolves upstreams at config-test time. It then runs
 `tests/config/private-sites.sh`, which starts nginx with the production templates and
-checks routing and source restrictions, the public Navidrome route, HSTS and
-`X-Request-ID`, body size limits and log redaction.
+checks routing and source restrictions, the public Navidrome route, the allow list of
+`auth.uye.rocks` with attempts to get around it, the limits of `auth` and `lexikon`, HSTS and
+`X-Request-ID`, body size limits and log redaction. It first checks who may open `auth` and
+`lexikon` as released and then opens both, so the rules are tested before the sites are public.
 
 gixy skips live in `GIXY_SKIPS` in `nginx-t.sh`, each with a reason. Do not add a skip
 without one; fix the config instead when the finding is real.
@@ -591,7 +639,8 @@ The application team opens a PR against this repo; the edge owner reviews it.
    - Every site includes `snippets/tls.conf` and, unless the application sends its own
      HSTS (Keycloak), exactly one source of common headers:
      `security-headers.conf`, `security-headers-base.conf` or `common-headers.conf`.
-   - Private sites include `private-sites-access.conf`.
+   - Private sites include `private-sites-access.conf`. A site that is opened later includes its own
+     `<app>-public-access.conf`, so that opening and closing it is a change of one line.
    - Public sites normally also include `guard-rails.conf`, `health.conf`,
      `error-pages.conf` and apply rate limits. Navidrome deliberately has no guard
      rails: in production, clients with an empty `User-Agent` request `/app/`.

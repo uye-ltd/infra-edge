@@ -20,7 +20,10 @@ cd "$ROOT"
 #                         never serve a site; sites get HSTS from
 #                         snippets/common-headers.conf (checked for every
 #                         production site by private-sites.sh)
-GIXY_SKIPS=add_header_redefinition,hsts_header
+#   return_bypasses_allow_deny  the only `return`s next to an access list are
+#                         refusals (guard-rails.conf, auth-public.conf); that
+#                         outside clients are denied is checked by private-sites.sh
+GIXY_SKIPS=add_header_redefinition,hsts_header,return_bypasses_allow_deny
 
 IMAGE=uye-edge:test
 GIXY_IMAGE=uye-edge-gixy:test
@@ -64,7 +67,7 @@ check local "$WORK/env.local" \
     -v "$ROOT/local/sites:/etc/nginx/local-sites:ro"
 
 echo "==> private site routing and source restrictions"
-docker run --rm --network none --cap-add NET_ADMIN --env-file .env.example \
+docker run --rm --network none --cap-add NET_ADMIN --sysctl net.ipv6.conf.all.disable_ipv6=0 --env-file .env.example \
     -v "$WORK/cert.pem:$(env_value .env.example NGINX_SSL_CERT_PATH):ro" \
     -v "$WORK/key.pem:$(env_value .env.example NGINX_SSL_KEY_PATH):ro" \
     -v "$ROOT/tests/config/private-sites.sh:/private-sites.sh:ro" \
