@@ -1,8 +1,9 @@
 #!/bin/sh
 # Exercise all production site templates inside an isolated container network
 # namespace: routing, private-site source restrictions, the public Navidrome
-# site, the public parts of Keycloak and Lexikon with their limits, common
-# headers, request body limits and credential redaction in the access log.
+# site, the public parts of Keycloak and Lexikon with their limits, the split of
+# uyepress between its client and uye-gate, common headers, request body limits
+# and credential redaction in the access log.
 # Run by nginx-t.sh.
 set -eu
 
@@ -12,7 +13,8 @@ fail() {
 }
 
 for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 10.0.1.4 198.51.100.20 \
-    198.51.100.21 198.51.100.22 198.51.100.23 198.51.100.24 198.51.100.25 198.51.100.26 198.51.100.27 198.51.100.28; do
+    198.51.100.21 198.51.100.22 198.51.100.23 198.51.100.24 198.51.100.25 198.51.100.26 198.51.100.27 198.51.100.28 \
+    198.51.100.29 198.51.100.30 198.51.100.31 198.51.100.32 198.51.100.33; do
     ip addr add "$address/32" dev lo
 done
 for address in 2001:db8:0:1::1 2001:db8:0:1:ffff::2 2001:db8:0:2::1; do
@@ -49,7 +51,7 @@ server {
 }
 server {
     listen 127.0.0.1:8012;
-    return 200 "uyepress:$http_host";
+    return 200 "uyepress:$http_host:$request_uri";
 }
 server {
     listen 127.0.0.1:3000;
@@ -142,6 +144,7 @@ NGINX
 cat > /etc/nginx/local-sites/private-test-gate.conf <<'NGINX'
 server {
     listen 127.0.0.1:8017;
+    client_max_body_size 0;
 
     location / {
         return 200 "gate:$http_host:$request_uri";
@@ -327,6 +330,27 @@ body=$(request -H 'X-Real-IP: 203.0.113.9' -H 'X-Forwarded-For: 203.0.113.9' -H 
     -H 'Remote-User: admin' "https://$host/client-headers") || fail "$host: request with client headers failed"
 [ "$body" = "$source|$source||" ] || fail "$host passed client identity headers on: '$body'"
 
+# uyepress is public. Its admin area passes uye-gate, everything else stays with the client container.
+host=$APP_UYEPRESS_DOMAIN
+for path in '/api/v1/auth/me?x=%2F' /api/v1/reviews /api/v1/publicx /api/x /api/ \
+    '/auth/login?next=/admin' '/auth/callback' /auth/logout //api/v1/reviews /%61pi/v1/reviews /api/v1/PUBLIC/reviews \
+    /api/v1/public/../reviews /api/v1/public/%2E%2E/reviews /api/v1/public/..%2Freviews /api/v1/public%2F..%2Freviews \
+    /api/v1/public//..//reviews /internal/..%2Fapi/v1/reviews; do
+    expect_body "gate:$host:$path" "$path" --path-as-is "https://$host$path"
+done
+source=198.51.100.29
+for path in / '/reviews/some-slug?x=%2F' /admin /admin/login /assets/x.js /config.js /ready /authx /API/v1/reviews \
+    '/api/v1/public/reviews?q=%D1%8F%2F' /api/v1/public/meta /api//v1//public/reviews /api/v1/%70ublic/reviews \
+    /api/v1/reviews/../public/reviews /api/v1/reviews/..%2Fpublic/reviews /auth/..%2Fapi/v1/public/reviews \
+    /internal/backchannel-logout /metrics /live //internal/backchannel-logout /auth/../internal/backchannel-logout \
+    /api/%2E%2E/internal/backchannel-logout /auth/..%2Finternal/backchannel-logout /api/../metrics /auth/%2E%2E/live; do
+    expect_body "uyepress:$host:$path" "$path" --path-as-is "https://$host$path"
+done
+expect_body "gate:$host:/api/v1/auth/login" 'the old password form' -d x=1 "https://$host/api/v1/auth/login"
+expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
+    -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
+    -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
+
 source=10.0.0.2
 for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
     proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
@@ -356,6 +380,19 @@ for size in 1048576:200 1048577:413; do
             fail "$host: upload request failed"
         [ "$status" = "${size#*:}" ] || fail "$host returned $status to ${size%:*} bytes with '$auth'"
     done
+done
+
+# Covers for uyepress have up to 25 MiB; the same limit holds on both routes. A login has no body.
+host=$APP_UYEPRESS_DOMAIN
+for size in 31457280:200 31457281:413; do
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    for path in /api/v1/reviews/1/covers /x; do
+        expect_status "${size#*:}" "${size%:*} bytes to $path" --data-binary @/tmp/upload "https://$host$path"
+    done
+done
+for size in 131072:200 131073:413; do
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    expect_status "${size#*:}" "${size%:*} bytes to /auth/" --data-binary @/tmp/upload "https://$host/auth/logout"
 done
 
 host=filebrowser.uye.rocks
@@ -517,6 +554,14 @@ source=198.51.100.27
 expect_status 403 'no User-Agent' -A '' "https://$host/"
 expect_status 404 'a dotfile' "https://$host/.env"
 expect_status 403 'metrics' "https://$host/metrics"
+host=$APP_UYEPRESS_DOMAIN
+source=198.51.100.30
+expect_limit 21 24 'logins' "https://$host/auth/login?n=[1-30]"
+expect_status 200 'the site of a client that is out of logins' "https://$host/api/v1/auth/me"
+source=198.51.100.31
+expect_limit 6 7 'passwords' "https://$host/api/v1/auth/login?n=[1-12]"
+source=198.51.100.32
+expect_limit 101 125 'pages, public API and admin API together' "https://$host/{x,api/v1/public/x,api/v1/reviews}?n=[1-50]"
 host=auth.uye.rocks
 source=10.0.0.3
 
@@ -547,6 +592,12 @@ request -o /dev/null -H "Referer: https://$host/auth/callback?code=hidden-value"
 curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
 source=198.51.100.20
 callback
+host=$APP_UYEPRESS_DOMAIN
+source=198.51.100.33
+callback
+request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+host=lexikon.uye.rocks
 source=10.0.0.3
 rm /etc/nginx/local-sites/private-test-gate.conf
 nginx -s reload
@@ -560,12 +611,22 @@ callback
 expect_body "$direct" 'API token without the gate' -H 'Authorization: Bearer lx_abc' "$api"
 expect_body "lexikon:$host" 'web client without the gate' "https://$host/"
 
+# Without the gate only the admin area of uyepress fails.
+host=$APP_UYEPRESS_DOMAIN
+source=198.51.100.33
+callback
+expect_status 502 'admin area without the gate' "https://$host/api/v1/reviews"
+expect_status 502 'the old password form without the gate' -d x=1 "https://$host/api/v1/auth/login"
+for path in / /admin/login /api/v1/public/reviews /api/v1/public/covers/x/image; do
+    expect_body "uyepress:$host:$path" "$path without the gate" "https://$host$path"
+done
+
 # Quitting flushes the buffered access log.
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
 grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
-[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 13 ] || fail 'login requests are missing from the access log'
-[ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 7 ] || fail 'login callbacks are missing from the access log'
+[ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 18 ] || fail 'login requests are missing from the access log'
+[ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 12 ] || fail 'login callbacks are missing from the access log'
 grep '"uri":"/auth/callback"' "$log" | grep -q '"status":502' || fail 'a failed login callback is not in the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
