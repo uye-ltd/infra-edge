@@ -189,7 +189,7 @@ expect_status() {
 # snippets/<site>-public-access.conf and `released` here.
 source=198.51.100.20
 host=auth.uye.rocks
-released=403
+released=200
 expect_status "$released" 'login page' "https://$host/realms/uye/protocol/openid-connect/auth"
 host=lexikon.uye.rocks
 released=403

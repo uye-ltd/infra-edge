@@ -135,7 +135,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `grafana.uye.rocks` | `127.0.0.1:3000` | LAN and WireGuard |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | LAN and WireGuard |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | LAN and WireGuard |
-| `auth.uye.rocks` | `127.0.0.1:8016` | LAN and WireGuard (Keycloak; query strings are not logged). The pages of realm `uye` have an allow list and limits |
+| `auth.uye.rocks` | `127.0.0.1:8016` | pages of realm `uye`: public by allow list, with limits; the rest: LAN and WireGuard (Keycloak; query strings are not logged) |
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
 | `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
