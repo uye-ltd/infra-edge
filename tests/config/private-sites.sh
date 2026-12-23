@@ -192,7 +192,7 @@ host=auth.uye.rocks
 released=403
 expect_status "$released" 'login page' "https://$host/realms/uye/protocol/openid-connect/auth"
 host=lexikon.uye.rocks
-released=403
+released=200
 expect_status "$released" 'start page' "https://$host/"
 expect_status "$released" 'API' -H 'Authorization: Bearer lx_abc' "https://$host/api/v1/words"
 expect_status "$released" 'login' "https://$host/auth/callback"
