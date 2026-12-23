@@ -1,6 +1,8 @@
 # Public uyepress site (SPA + API). Upstream is the uyepress client container
 # (nginx serving the SPA and proxying /api/ to FastAPI), published on
 # 127.0.0.1:8012 of the host; production NGINX uses the host network.
+# Only the admin area goes through uye-gate on 127.0.0.1:8017, so the public site
+# does not depend on it. This only selects the route: the backend decides about access.
 upstream uyepress_client {
     server ${APP_UYEPRESS_UPSTREAM_HOST}:${APP_UYEPRESS_UPSTREAM_PORT} max_fails=3 fail_timeout=30s;
 
@@ -12,6 +14,8 @@ upstream uyepress_client {
 # Whole site, and the admin login (brute-force protection) on its own bucket.
 limit_req_zone $binary_remote_addr zone=uyepress_general:10m rate=${APP_UYEPRESS_RATE_LIMIT_RATE};
 limit_req_zone $binary_remote_addr zone=uyepress_auth:10m rate=${APP_UYEPRESS_AUTH_RATE_LIMIT_RATE};
+# Logins through Keycloak, as on the Lexikon site.
+limit_req_zone $client_net zone=uyepress_login:10m rate=30r/m;
 
 server {
     include /etc/nginx/snippets/tls.conf;
@@ -34,12 +38,36 @@ server {
     include /etc/nginx/snippets/guard-rails.conf;
     include /etc/nginx/snippets/health.conf;
 
+    # The login callback carries a one-time code. Error log lines quote the full request, so only the
+    # access log, which redacts it, records failures.
+    location /auth/ {
+        limit_req   zone=uyepress_login  burst=20  nodelay;
+        limit_conn  conn_per_ip  100;
+        client_max_body_size  128k;
+        error_log   /var/log/nginx/error.log  crit;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    # The old admin password.
     location = /api/v1/auth/login {
         limit_req   zone=uyepress_auth  burst=5  nodelay;
+        limit_conn  conn_per_ip  100;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    location /api/ {
+        limit_req   zone=uyepress_general  burst=100  nodelay;
+        limit_conn  conn_per_ip  100;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    location /api/v1/public/ {
+        limit_req   zone=uyepress_general  burst=100  nodelay;
         limit_conn  conn_per_ip  100;
         proxy_pass  http://uyepress_client;
     }
 
+    # Everything else, /internal/ of uye-gate included, is a page of the web client.
     location / {
         limit_req   zone=uyepress_general  burst=100  nodelay;
         limit_conn  conn_per_ip  100;

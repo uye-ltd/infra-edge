@@ -103,7 +103,7 @@ uye-edge/
 │   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
-│   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP
+│   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP; admin area through uye-gate
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new site (not copied into the image)
 ├── scripts/
@@ -115,7 +115,8 @@ uye-edge/
 │   ├── observability/          # 'monitoring' profile: prometheus.yml, loki.yml,
 │   │                           #   config.alloy, grafana/{provisioning,dashboards}
 │   └── sites/
-│       └── demo.conf           # Static site on demo.localhost
+│       ├── demo.conf           # Static site on demo.localhost
+│       └── uye-gate-stub.conf  # uye-gate of press.localhost, on 127.0.0.1:8017 of the nginx container
 ├── tests/
 │   ├── config/
 │   │   ├── check-env-vars.sh   # ${VAR} in templates ⇔ .env.example ⇔ compose interpolation
@@ -216,7 +217,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `worker_processes auto` — nginx auto-detects CPU count; do not hardcode.
 - `worker_rlimit_nofile 65535` — must match or be less than the container's `ulimit -n`.
 - `worker_connections 4096` — max simultaneous connections per worker. Total capacity = workers × 4096.
-- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m, Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
+- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
 - Include order: static conf.d/ files first (`logging`, `gzip`, `security`, `ssl-params`, `proxy-params`), then templated files (`rate-limit`, `http-server`, `https-server`), then `generated/sites/*.conf`, then `local-sites/*.conf` (empty outside local). The order within the http block matters only for inheritance; nginx validates all references after full parsing.
 
 ---
@@ -233,10 +234,10 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - Uses `log_format json_combined escape=json` — the `escape=json` flag properly escapes special characters (quotes, backslashes, control chars) in variable values. Without it, user-supplied input in `$http_user_agent` or `$args` can break JSON structure.
 - `$log_args` and `$log_referer` replace the query string and referrer with `[redacted]` for
   `auth.uye.rocks` and for login callbacks (`/login/generic_oauth` of Grafana, `/auth/` of uye-gate on
-  the Lexikon site), because they carry login codes, action tokens and ID tokens. The match is by
+  the Lexikon and uyepress sites), because they carry login codes, action tokens and ID tokens. The match is by
   address: parameter names can be percent-encoded. A new OAuth callback needs a line in both maps.
 - `error_log` lines quote the request with its query string and have no format setting. The auth
-  site and both callbacks therefore log only `crit`; failures show up in the access log as
+  site and the callbacks therefore log only `crit`; failures show up in the access log as
   `status` and `upstream_status`. `private-sites.sh` checks both logs.
 - `buffer=32k flush=5s` on `access_log` — log lines are buffered in memory and flushed every 5 seconds. This reduces I/O at high RPS but means up to 5 seconds of logs can be lost on hard crash. Acceptable for an edge gateway.
 - `$upstream_response_time` is an empty string for requests served directly by nginx (`escape=json` logs a missing value as empty, not `-`). This is normal and must be handled in any log processing pipeline.
@@ -331,10 +332,24 @@ The open-source nginx uses passive health checks through `max_fails` and
 
 ---
 
-## Rate limits (`auth`, `lexikon`)
+## uyepress site (`uyepress.conf.template`)
+
+- `/auth/` and `/api/` go to uye-gate, `/api/v1/public/` and the pages to the web client. The public site must
+  work without the gate, so never move a public route behind it.
+- The routes do not protect anything: the web client passes `/api/` on as well, and the backend checks the login of
+  every request.
+- nginx picks the route by the decoded path without `..` and double slashes and passes the original path on; the
+  gate refuses `.` and `..` segments. `private-sites.sh` checks such paths.
+- `/auth`, `/api` and `/api/v1/public` without the last slash answer `301`.
+
+---
+
+## Rate limits (`auth`, `lexikon`, `press`)
 
 The key is `$client_net` from `rate-limit.conf.template`: the IPv4 address or the /64 network of an IPv6 address. The
 values are fixed in the site templates. They also apply on LAN, but not to `location /` of Keycloak.
+uyepress keeps its older zones per address: `uyepress_auth` for the admin password and `uyepress_general` for the rest
+("Environment variables").
 
 | Zone | Requests | Rate | Burst |
 |---|---|---|---|
@@ -345,6 +360,7 @@ values are fixed in the site templates. They also apply on LAN, but not to `loca
 | `lexikon_token` | API with `Bearer lx_…`, valid or not | 120/min | 60 |
 | `lexikon_login` | `/auth/` | 30/min | 20 |
 | `lexikon_general` | pages and API | 10/s | 200 |
+| `uyepress_login` | `/auth/` of uyepress | 30/min | 20 |
 
 `conn_per_net` allows 100 connections (HTTP/2: requests at a time). A registration or a reset takes three to five
 requests of `auth_mail`. `1r/m` is the slowest rate that nginx has, so this limit cannot protect a mailbox or the mail
@@ -479,6 +495,7 @@ because a single-file bind mount cannot be created inside the `:ro` templates
 mount. `demo.localhost` exercises the multi-site setup: own `demo_backend`
 upstream and `demo_general` zone, shared snippets, Host/SNI isolation. New local
 hostnames must also be added to `HOSTS` in `generate-local-certs.sh`.
+`uye-gate-stub.conf` answers for uye-gate, whose address is fixed in the site templates.
 
 Single-file bind mounts (`local/*-stub.conf`) pin the file's inode: editors that
 save by replacing the file are not seen by the running container — recreate it
@@ -503,7 +520,8 @@ the paths from each env file and upstream hosts are mapped to 127.0.0.1 with
 `--add-host`, because nginx resolves upstreams at config-test time. It then runs
 `tests/config/private-sites.sh`, which starts nginx with the production templates and
 checks routing and source restrictions, the public Navidrome route, the allow list of
-`auth.uye.rocks` with attempts to get around it, the limits of `auth` and `lexikon`, HSTS and
+`auth.uye.rocks` with attempts to get around it, the limits of `auth`, `lexikon` and `press`, the public pages of
+uyepress without uye-gate, HSTS and
 `X-Request-ID`, body size limits and log redaction. It first checks who may open `auth` and
 `lexikon` as released and then opens both, so the rules are tested before the sites are public.
 
