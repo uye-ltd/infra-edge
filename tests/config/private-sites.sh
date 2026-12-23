@@ -1,8 +1,9 @@
 #!/bin/sh
 # Exercise all production site templates inside an isolated container network
 # namespace: routing, private-site source restrictions, the public Navidrome
-# site, common headers, request body limits and credential redaction in the
-# access log. Run by nginx-t.sh.
+# site, the public parts of Keycloak and Lexikon with their limits, common
+# headers, request body limits and credential redaction in the access log.
+# Run by nginx-t.sh.
 set -eu
 
 fail() {
@@ -10,8 +11,12 @@ fail() {
     exit 1
 }
 
-for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 10.0.1.4 198.51.100.20; do
+for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 10.0.1.4 198.51.100.20 \
+    198.51.100.21 198.51.100.22 198.51.100.23 198.51.100.24 198.51.100.25 198.51.100.26 198.51.100.27 198.51.100.28; do
     ip addr add "$address/32" dev lo
+done
+for address in 2001:db8:0:1::1 2001:db8:0:1:ffff::2 2001:db8:0:2::1; do
+    ip addr add "$address/128" dev lo
 done
 
 cat > /etc/nginx/local-sites/private-test-backends.conf <<'NGINX'
@@ -110,8 +115,12 @@ server {
         return 200 "auth:$http_host";
     }
 
-    location = /forwarded {
+    location = /realms/uye/account/forwarded {
         return 200 "$http_x_forwarded_for|$http_x_forwarded_proto|$http_x_forwarded_host|$http_x_forwarded_port|$http_x_forwarded_prefix|$http_forwarded";
+    }
+
+    location = /realms/uye/account/upgrade {
+        return 200 "$http_upgrade:$http_connection";
     }
 
     # 28 KB of response headers, more than a Keycloak login sends.
@@ -168,6 +177,39 @@ request() {
     curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
 }
 
+# expect_status <expected> <what> <curl arguments>...
+expect_status() {
+    expected=$1 what=$2
+    shift 2
+    status=$(request -o /dev/null -w '%{http_code}' "$@") || fail "$host: $what: request failed"
+    [ "$status" = "$expected" ] || fail "$host: $what: HTTP $status from $source, expected $expected"
+}
+
+# What the Internet gets as released. The pull request that opens a site changes
+# snippets/<site>-public-access.conf and `released` here.
+source=198.51.100.20
+host=auth.uye.rocks
+released=403
+expect_status "$released" 'login page' "https://$host/realms/uye/protocol/openid-connect/auth"
+host=lexikon.uye.rocks
+released=403
+expect_status "$released" 'start page' "https://$host/"
+expect_status "$released" 'API' -H 'Authorization: Bearer lx_abc' "https://$host/api/v1/words"
+expect_status "$released" 'login' "https://$host/auth/callback"
+
+# The rest of this file looks at both sites as they are once opened.
+for site in auth lexikon; do
+    echo 'allow all;' >"/etc/nginx/snippets/$site-public-access.conf"
+done
+nginx -s reload
+host=lexikon.uye.rocks
+tries=0
+until [ "$(request -o /dev/null -w '%{http_code}' "https://$host/")" = 200 ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || fail 'the opened sites still refuse an outside client'
+    sleep 0.1
+done
+
 for service in grafana filebrowser portainer shm proxy lexikon auth; do
     host="$service.uye.rocks"
     for source in 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4; do
@@ -177,6 +219,7 @@ for service in grafana filebrowser portainer shm proxy lexikon auth; do
             exit 1
         }
     done
+    [ "$service" = lexikon ] && continue
     for source in 127.0.0.1 10.0.1.4 198.51.100.20; do
         status=$(request -H 'X-Forwarded-For: 10.0.0.2' -o /dev/null -w '%{http_code}' "https://$host/") || fail "$host: request from $source failed"
         [ "$status" = 403 ] || {
@@ -266,12 +309,6 @@ done
 expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
     -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
     -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
-source=198.51.100.20
-for path in /api/v1/words /auth/callback; do
-    status=$(request -H 'Authorization: Bearer lx_abc' -o /dev/null -w '%{http_code}' "https://$host$path") || fail "$host: $path request failed"
-    [ "$status" = 403 ] || fail "$host$path returned $status to $source"
-done
-
 # Navidrome is public.
 host=navidrome.uye.rocks
 source=198.51.100.20
@@ -328,16 +365,160 @@ request -o /dev/null "https://$host/?page=visible" || fail "$host: request with 
 
 # Keycloak trusts forwarding headers, so the client's own values must not get through.
 host=auth.uye.rocks
-source=10.0.0.3
-body=$(request -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' \
+source=198.51.100.20
+body=$(request -H 'X-Forwarded-For: 10.0.0.2' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: evil.example' \
     -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' -H 'Forwarded: for=203.0.113.9;host=evil.example' \
-    "https://$host/forwarded") || fail "$host: request with forwarding headers failed"
+    "https://$host/realms/uye/account/forwarded") || fail "$host: request with forwarding headers failed"
 [ "$body" = "$source|https|$host|443||" ] || fail "$host passed client forwarding headers on: '$body'"
+source=10.0.0.3
 status=$(request -D /tmp/headers -o /dev/null -w '%{http_code}' "https://$host/large-headers") || fail "$host: large headers failed"
 size=$(wc -c </tmp/headers)
 if [ "$status" != 200 ] || [ "$size" -lt 28000 ]; then
     fail "$host does not pass large response headers (HTTP $status, $size bytes)"
 fi
+
+# Browsers outside get the pages of realm uye and what these load, and nothing else.
+source=198.51.100.20
+realm=/realms/uye
+oidc=$realm/protocol/openid-connect
+for path in $oidc/auth $oidc/token $oidc/logout $oidc/logout/logout-confirm \
+    $oidc/login-status-iframe.html $oidc/login-status-iframe.html/init $oidc/3p-cookies/step1.html $oidc/3p-cookies/step2.html \
+    $realm/login-actions/authenticate $realm/login-actions/registration $realm/login-actions/reset-credentials \
+    $realm/login-actions/required-action $realm/login-actions/first-broker-login $realm/login-actions/post-broker-login \
+    $realm/login-actions/action-token $realm/login-actions/consent $realm/login-actions/detached-info $realm/login-actions/restart \
+    $realm/broker/google/login $realm/broker/google/endpoint $realm/broker/after-first-broker-login $realm/broker/after-post-broker-login \
+    $realm/account $realm/account/ $realm/account/account-security/signing-in $realm/account/credentials \
+    /resources/ab12c/login/uye/dist/assets/a_b-C1.2.js /resources/ab12c/common/keycloak/x.js /resources/ab12c/account/uye/x.css \
+    /resources/uye/account/en; do
+    expect_status 200 "$path" "https://$host$path?code=x%2F"
+done
+for path in / /admin /admin/ /admin/master/console/ /admin/realms/uye/users /realms /realms/ $realm $realm/ /realms/uyex/account/ \
+    /realms/master /realms/master/account/ /realms/master/protocol/openid-connect/auth /realms/master/protocol/openid-connect/token \
+    /realms/uye-internal/account/ /realms/uye-internal/protocol/openid-connect/auth /realms/uye-internal/login-actions/authenticate \
+    /metrics /health /health/ready /lb-check /robots.txt /js/keycloak.js /management/ /q/dev-ui \
+    /.well-known/openid-configuration /.well-known/oauth-authorization-server$realm $realm/.well-known/openid-configuration \
+    $realm/clients-registrations/default $realm/clients-registrations/openid-connect $realm/clients-managements/register-node \
+    $oidc $oidc/certs $oidc/userinfo $oidc/revoke $oidc/token/introspect $oidc/registrations $oidc/forgot-credentials \
+    $oidc/auth/device $oidc/ext/ciba/auth $oidc/ext/par/request $oidc/logout/backchannel-logout $oidc/login-status-iframe.htmlx \
+    $realm/device $realm/protocol/saml $realm/authz/protection/resource_set $realm/clients/account/redirect \
+    $realm/broker/google/token $realm/broker/google/link $realm/broker/other/login $realm/login-actions/ $realm/login-actions/other \
+    $realm/accounts /resources/ab12c/admin/keycloak.v2/x.js /resources/ab12c/welcome/x.css /resources/master/account/en \
+    /resources/uye-internal/account/en /resources/uye; do
+    expect_status 403 "$path" "https://$host$path"
+done
+
+# nginx picks the location by the decoded path, Keycloak reads the original one.
+refused() {
+    status=$(request --path-as-is --globoff -o /dev/null -w '%{http_code}' "$@") || fail "$host: request failed: $*"
+    case $status in 400 | 403) ;; *) fail "$host: HTTP $status for $*" ;; esac
+}
+# shellcheck disable=SC1003 # a backslash in the path
+for path in /realms/master/account/..%2f..%2fuye/account/ /realms/master/account/%2e%2e/%2e%2e/uye/account/ \
+    /realms/master/../uye/account/ $realm/account/../../master/account/ $realm/account/..%2f..%2f..%2fadmin/ \
+    $realm/account/%2e%2e/%2e%2e/%2e%2e/admin/ $realm/account/%252e%252e/ '/realms/uye/account/..;/..;/master/account/' \
+    '/realms/uye/account/;a=b' '/realms/uye;a=b/account/' '/realms/master;/../uye/account/' //realms/uye/account/ /realms//uye/account/ \
+    $realm//account/ $realm/account//x /realms/UYE/account/ /Realms/uye/account/ /REALMS/MASTER/account/ /ADMIN/ /realms/uye%2faccount/ \
+    /realms%2Fuye/account/ /%72ealms/uye/account/ $realm/account/%00 $realm/account/x%0ay $realm/account/./ $realm/account/.git/config \
+    '/realms/uye/account/\..\..\admin' /resources/../admin/ /resources/ab12c/login/../../../admin/ /resources/ab12c/login/..%2f..%2f..%2fadmin/ \
+    '/realms/uye/account/%23/../x' '/realms/master/account/%3f/../../../uye/account/'; do
+    refused "https://$host$path"
+done
+for target in "https://$host/admin/" "https://$host/realms/master/account/..%2f..%2fuye/account/" "https://$host$realm/account/../../../admin/" \
+    "/realms/master/account/#/../../../uye/account/"; do
+    refused --http1.1 --request-target "$target" "https://$host/"
+done
+expect_status 200 'absolute form' --http1.1 --request-target "https://$host$realm/account/" "https://$host/"
+for arguments in "-H Host:evil.example" "--http1.1 --request-target https://evil.example$realm/account/"; do
+    # shellcheck disable=SC2086 # several arguments
+    if body=$(request $arguments "https://$host$realm/account/" 2>/dev/null); then fail "$host answered for another host: '$body'"; fi
+done
+host=evil.example
+refused -H 'Host: auth.uye.rocks' "https://$host/admin/"
+refused -H 'Host: AUTH.uye.rocks.' "https://$host/realms/master/account/"
+host=auth.uye.rocks
+
+# Keycloak speaks h2c; such a connection would be out of reach of these rules.
+body=$(request --http1.1 -H 'Upgrade: h2c' -H 'Connection: Upgrade, HTTP2-Settings' -H 'HTTP2-Settings: AAMAAABkAAQAAP__' \
+    "https://$host$realm/account/upgrade") || fail "$host: h2c request failed"
+[ "$body" = ':' ] || fail "$host passed an upgrade to HTTP/2 on: '$body'"
+
+for size in 131072:200 131073:413; do
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    expect_status "${size#*:}" "${size%:*} bytes" --data-binary @/tmp/upload "https://$host$realm/account/"
+done
+
+# LAN and WireGuard keep the rest, with every path the admin console uses.
+source=10.0.0.3
+for path in /admin/ /admin/realms/uye/roles/a%20b%2Fc /realms/master/account/ /realms/uye-internal/login-actions/authenticate \
+    $realm/.well-known/openid-configuration /resources/ab12c/admin/x.js; do
+    expect_status 200 "$path" "https://$host$path"
+done
+
+# expect_limit <lowest> <highest number of requests that pass> <what> <curl arguments, URL with a range>...
+expect_limit() {
+    lowest=$1 highest=$2 what=$3
+    shift 3
+    codes=$(request -w '\n%{http_code}\n' "$@") || fail "$host: $what: request failed"
+    codes=$(printf '%s\n' "$codes" | grep -E '^[0-9]{3}$')
+    passed=$(printf '%s\n' "$codes" | grep -c '^200$' || true)
+    if [ "$passed" -lt "$lowest" ] || [ "$passed" -gt "$highest" ] || printf '%s\n' "$codes" | grep -qvE '^(200|429)$'; then
+        fail "$host: $what: $passed requests passed, expected $lowest to $highest"
+    fi
+}
+source=198.51.100.21
+expect_limit 21 23 'passwords' "https://$host$realm/login-actions/authenticate?n=[1-30]"
+headers=$(request -D - "https://$host$realm/login-actions/authenticate") || fail "$host: limited request failed"
+for expected in ' 429' 'content-type: text/html' 'retry-after: 60' 'strict-transport-security:' 'Wait a minute'; do
+    printf '%s\n' "$headers" | grep -qi "$expected" || fail "$host: the limit answers without '$expected'"
+done
+expect_status 200 'other pages of a client that is out of passwords' "https://$host$realm/account/"
+source=198.51.100.22
+expect_status 200 'passwords of another client' "https://$host$realm/login-actions/authenticate"
+expect_limit 40 40 'actions without a mail' "https://$host$realm/login-actions/required-action?session_code=a-b_c&execution=UPDATE_PASSWORD&n=[1-20]" \
+    "https://$host$realm/login-actions/required-action?execution=TERMS_AND_CONDITIONS&n=[1-20]"
+expect_limit 15 15 'actions with a mail' "https://$host$realm/login-actions/{registration,reset-credentials,first-broker-login}?n=[1-3]" \
+    "https://$host$realm/login-actions/required-action?execution=VERIFY_EMAIL&n=[1-6]"
+expect_limit 0 2 'hidden actions with a mail' "https://$host$realm/login-actions/required-action?%65xecution=VERIFY_EMAIL&execution=UPDATE_PASSWORD&n=[1-3]" \
+    "https://$host$realm/login-actions/required-action?EXECUTION=UPDATE_PASSWORD&execution=VERIFY_EMAIL&n=[1-3]" \
+    "https://$host$realm/login-actions/required-action?execution=UPDATE_PASSWORD%26execution=VERIFY_EMAIL&n=[1-3]" \
+    "https://$host$realm/login-actions/reset-credentials?execution=UPDATE_PASSWORD&n=[1-3]"
+source=198.51.100.23
+expect_limit 101 125 'pages' "https://$host$realm/account/?n=[1-160]"
+expect_limit 201 230 'files' "https://$host/resources/ab12c/login/uye/x.js?n=[1-260]"
+
+# One customer has a whole /64 of IPv6 addresses.
+request() {
+    curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:[::1]" "$@"
+}
+source=2001:db8:0:1::1
+expect_limit 21 23 'passwords over IPv6' "https://$host$realm/login-actions/authenticate?n=[1-30]"
+source=2001:db8:0:1:ffff::2
+expect_limit 0 1 'passwords from the same IPv6 network' "https://$host$realm/login-actions/authenticate?n=[1-5]"
+source=2001:db8:0:2::1
+expect_status 200 'passwords from another IPv6 network' "https://$host$realm/login-actions/authenticate"
+expect_status 403 'the admin console over IPv6' "https://$host/admin/"
+request() {
+    curl -ksS --max-time 5 --interface "$source" --resolve "$host:443:127.0.0.1" "$@"
+}
+
+host=lexikon.uye.rocks
+source=198.51.100.24
+expect_limit 61 65 'API tokens' -H 'Authorization: Bearer lx_abc' "https://$host/api/v1/words?n=[1-80]"
+headers=$(request -D - -H 'Authorization: Bearer lx_abc' "https://$host/api/v1/words") || fail "$host: limited request failed"
+for expected in ' 429' 'content-type: application/problem+json' 'retry-after: 60' '"detail":"Too many requests'; do
+    printf '%s\n' "$headers" | grep -qi "$expected" || fail "$host: the limit of the API answers without '$expected'"
+done
+expect_status 200 'the browser of a client that is out of API tokens' "https://$host/api/v1/words"
+source=198.51.100.25
+expect_limit 21 24 'logins' "https://$host/auth/login?n=[1-30]"
+source=198.51.100.26
+expect_limit 201 240 'pages and API' "https://$host/{x,api/v1/words}?n=[1-140]"
+source=198.51.100.27
+expect_status 403 'no User-Agent' -A '' "https://$host/"
+expect_status 404 'a dotfile' "https://$host/.env"
+expect_status 403 'metrics' "https://$host/metrics"
+host=auth.uye.rocks
+source=10.0.0.3
 
 # Login codes and tokens must stay out of both logs, also when the upstream fails, when access is
 # denied, on plain HTTP and with a percent-encoded parameter name.

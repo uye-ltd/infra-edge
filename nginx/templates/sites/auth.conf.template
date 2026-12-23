@@ -1,8 +1,30 @@
-# Keycloak (infra-keycloak). LAN and WireGuard only; the whole site stays private.
+# Keycloak (infra-keycloak). The pages of realm uye have their own locations, whose access list is
+# snippets/auth-public-access.conf; everything else (the admin console, realms master and uye-internal,
+# metrics, unknown paths) is for LAN and WireGuard only.
 #
 # Keycloak trusts X-Forwarded-* from any peer. conf.d/proxy-params.conf overwrites them; do not add
 # proxy_set_header here, it would drop those headers. Keycloak sends its own security headers (HSTS,
 # CSP, X-Frame-Options), and its consoles need same-origin frames, so no headers snippet is included.
+
+# nginx decodes a path before it picks a location, but passes it on as it came. So the public part takes
+# only plain paths: /realms/master/x/..%2f..%2fuye/account/ must not pass for realm uye.
+map $request_uri $auth_plain_path {
+    default                                               0;
+    "~^(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+/?(?:\?|$)"      1;
+}
+
+# Pages that can send a mail are limited by the minute, the slowest rate that nginx has. A required
+# action counts unless its address is exactly one that Keycloak writes for an action without a mail.
+map $request_uri $auth_mail_client {
+    default  $client_net;
+    "~^/realms/uye/login-actions/required-action\?(?:session_code=[\w-]+&)?execution=(?:UPDATE_PASSWORD|UPDATE_PROFILE|TERMS_AND_CONDITIONS|CONFIGURE_TOTP|CONFIGURE_RECOVERY_AUTHN_CODES|webauthn-register-passwordless|delete_credential)(?:&|$)"  "";
+}
+
+limit_req_zone  $auth_mail_client  zone=auth_mail:10m   rate=1r/m;
+limit_req_zone  $client_net        zone=auth_login:10m  rate=10r/m;
+limit_req_zone  $client_net        zone=auth_pages:10m  rate=5r/s;
+limit_req_zone  $client_net        zone=auth_files:10m  rate=10r/s;
+
 server {
     include /etc/nginx/snippets/tls.conf;
     server_name auth.uye.rocks;
@@ -14,7 +36,41 @@ server {
     # Failed requests are still in the access log with status and upstream_status.
     error_log /var/log/nginx/error.log crit;
 
+    include /etc/nginx/snippets/busy-page.conf;
+
     location / {
         proxy_pass http://127.0.0.1:8016;
+    }
+
+    # Passwords, one-time codes, passkeys.
+    location = /realms/uye/login-actions/authenticate {
+        include     /etc/nginx/snippets/auth-public.conf;
+        limit_req   zone=auth_login  burst=20   nodelay;
+        limit_req   zone=auth_pages  burst=100  nodelay;
+        proxy_pass  http://127.0.0.1:8016;
+    }
+
+    location ~ ^/realms/uye/login-actions/(?:registration|reset-credentials|first-broker-login|required-action)$ {
+        include     /etc/nginx/snippets/auth-public.conf;
+        limit_req   zone=auth_mail   burst=15   nodelay;
+        limit_req   zone=auth_pages  burst=100  nodelay;
+        proxy_pass  http://127.0.0.1:8016;
+    }
+
+    # The other login pages, Google, and the account console with its API. The console is a public client
+    # in the browser: it needs the token endpoint, the session frame and the check for third-party
+    # cookies. The sites themselves reach Keycloak on its internal address.
+    location ~ ^/realms/uye/(?:login-actions/(?:action-token|consent|detached-info|post-broker-login|restart)|protocol/openid-connect/(?:auth|token|logout|logout/logout-confirm|login-status-iframe\.html|login-status-iframe\.html/init|3p-cookies/step[12]\.html)|broker/(?:google/login|google/endpoint|after-first-broker-login|after-post-broker-login)|account|account/.*)$ {
+        include     /etc/nginx/snippets/auth-public.conf;
+        limit_req   zone=auth_pages  burst=100  nodelay;
+        proxy_pass  http://127.0.0.1:8016;
+    }
+
+    # Themes of the login and account pages, not of the admin console. The first part is the version, or
+    # the realm for the texts of its account console.
+    location ~ ^/resources/(?!master/)[A-Za-z0-9]+/(?:common|login|account)/ {
+        include     /etc/nginx/snippets/auth-public.conf;
+        limit_req   zone=auth_files  burst=200  nodelay;
+        proxy_pass  http://127.0.0.1:8016;
     }
 }

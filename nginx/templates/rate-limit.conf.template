@@ -1,8 +1,16 @@
 # ---- Shared rate limiting settings ------------------------------------------
 # Each site defines its own request-rate zones.
 
-# Concurrent connection limit per IP
+# The client for limits: an IPv4 address, or the /64 network of an IPv6 address, because one customer
+# gets a whole /64. The variable is binary, 4 or 16 bytes.
+map $binary_remote_addr $client_net {
+    default                        $binary_remote_addr;
+    "~(?s)^(?<net64>.{8}).{8}\z"   $net64;
+}
+
+# Concurrent connection limit per IP, and per client network
 limit_conn_zone $binary_remote_addr zone=conn_per_ip:10m;
+limit_conn_zone $client_net zone=conn_per_net:10m;
 
 # Log at warning level when limits are hit (visible in error.log)
 limit_req_log_level   warn;

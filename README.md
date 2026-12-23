@@ -18,8 +18,8 @@ Browser / Client
 │  - X-Request-ID tracing │
 └──────────┬──────────────┘
            ├──▶ Navidrome / uyepress (public)
-           └──▶ Keycloak / Grafana / Filebrowser / Portainer / Lexikon / SHM / Plex /
-                proxy-service (LAN and WireGuard)
+           ├──▶ Keycloak / Lexikon (prepared for the Internet, see "Production release")
+           └──▶ Grafana / Filebrowser / Portainer / SHM / Plex / proxy-service (LAN and WireGuard)
 ```
 
 ---
@@ -135,12 +135,14 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `grafana.uye.rocks` | `127.0.0.1:3000` | LAN and WireGuard |
 | `filebrowser.uye.rocks` | `127.0.0.1:3001` | LAN and WireGuard |
 | `portainer.uye.rocks` | `127.0.0.1:9000` | LAN and WireGuard |
-| `auth.uye.rocks` | `127.0.0.1:8016` | LAN and WireGuard (Keycloak; query strings are not logged) |
+| `auth.uye.rocks` | `127.0.0.1:8016` | LAN and WireGuard (Keycloak; query strings are not logged). The pages of realm `uye` have an allow list and limits |
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
 | `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
 | `plex.uye.rocks` | `127.0.0.1:32400` | LAN, WireGuard and friends' devices in `10.0.1.0/24` (query strings are not logged) |
-| `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked) |
+| `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked), with limits |
+
+`auth` and `lexikon` are opened by one line each, in `nginx/snippets/auth-public-access.conf` and `nginx/snippets/lexikon-public-access.conf`; reverting that change closes the site again. The order of the opening is in `docs/rollout.md` of `infra-keycloak`. On `auth.uye.rocks` only the pages of realm `uye` can become public; the admin console and the other realms stay on LAN and WireGuard.
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 
@@ -220,9 +222,11 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
 
 - TLS 1.0 and 1.1 are disabled. Only TLS 1.2 and 1.3 are accepted.
 - Every site sends HSTS with a 2-year max-age and `preload` to prevent downgrade attacks (on `auth.uye.rocks` Keycloak sends its own). The other security headers are sent only by uyepress and Grafana.
-- On sites that include `guard-rails.conf` (in production, only uyepress):
+- `auth` and `lexikon` limit requests per IPv4 address or IPv6 /64 network and answer `429` with a readable page (the API of Lexikon with problem details); the values are in AGENTS.md, "Rate limits".
+- Of the `Upgrade` requests only WebSocket reaches an upstream.
+- On sites that include `guard-rails.conf` (in production, uyepress and Lexikon):
   - Empty `User-Agent` and known scanner signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `zgrab`) return `403`.
   - `TRACE` and `TRACK` methods return `405`.
   - Any path segment starting with `.git`, `.env`, `.htaccess`, `.htpasswd`, `.DS_Store` (e.g. `/.git/config`, `/.env.local`) returns `404`.
-- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m, Lexikon `/api/` 1m, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
+- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m, Lexikon `/api/` 1m, public pages of Keycloak 128k, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
 - To add IP blocklists, uncomment and populate the `geo $blocked_ip` block in `nginx/conf.d/security.conf` and add `if ($blocked_ip) { return 403; }` to `nginx/snippets/guard-rails.conf` (covers only the sites that include it).
