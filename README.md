@@ -3,6 +3,7 @@
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
 Keycloak, Grafana, Filebrowser, Portainer, uyepress, Lexikon, SHM, Plex and proxy-service.
+It also ends TLS for the mail program of the owner (IMAP and submission).
 
 ```
 Browser / Client
@@ -39,13 +40,15 @@ uye-edge/
 │   │   ├── logging.conf        # JSON access log format
 │   │   ├── gzip.conf           # Gzip compression settings
 │   │   ├── security.conf       # UA filtering, method blocking, maps
-│   │   ├── ssl-params.conf     # TLS protocols, ciphers, session cache
+│   │   ├── stream-logging.conf # JSON log of the mail listeners
+│   │   ├── ssl-params.conf     # TLS protocols and ciphers
 │   │   └── proxy-params.conf   # Upstream headers, buffering, timeouts
 │   ├── snippets/               # Shared server/location includes (headers, access list, guard rails, health, errors, TLS)
 │   ├── templates/              # envsubst templates → /etc/nginx/generated/ at startup
 │   │   ├── rate-limit.conf.template
 │   │   ├── http-server.conf.template   # :80 default server (health, redirect)
 │   │   ├── https-server.conf.template  # :443 default server (unknown hosts → 444)
+│   │   ├── stream/mail.conf.template   # :993 and :465, TLS for the mail program
 │   │   └── sites/                      # Nine production site templates
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new application site
@@ -58,7 +61,7 @@ uye-edge/
 │   ├── observability/          # local Prometheus / Loki / Alloy / Grafana configs
 │   └── sites/                  # local-only demo.conf and uye-gate-stub.conf
 └── tests/
-    ├── config/                 # env-var sync, compose config, nginx -t + gixy, private-sites.sh
+    ├── config/                 # env-var sync, compose config, nginx -t + gixy, private-sites.sh, mail.sh
     └── smoke/                  # hurl smoke tests (`make smoke`)
 ```
 
@@ -143,6 +146,13 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | LAN and WireGuard (`/metrics` blocked), with limits |
 
 `auth` and `lexikon` are opened by one line each, in `nginx/snippets/auth-public-access.conf` and `nginx/snippets/lexikon-public-access.conf`; reverting that change closes the site again. The order of the opening is in `docs/rollout.md` of `infra-keycloak`. On `auth.uye.rocks` only the pages of realm `uye` can become public; the admin console and the other realms stay on LAN and WireGuard.
+
+Two ports are not HTTP. nginx ends TLS there and passes the bytes on with the PROXY protocol; the mail server (`uye-mail`) checks the login. Limits are in AGENTS.md, "Mail listeners".
+
+| Address | Backend | Access |
+|---|---|---|
+| `mail.uye.rocks:993` (IMAP) | `127.0.0.1:10993` | LAN and WireGuard |
+| `mail.uye.rocks:465` (submission) | `127.0.0.1:10465` | LAN and WireGuard |
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 

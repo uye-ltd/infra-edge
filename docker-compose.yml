@@ -26,7 +26,7 @@ services:
     networks:
       - edge
     # Drop all Linux capabilities; add back only what nginx actually needs:
-    #   NET_BIND_SERVICE — bind to privileged ports 80 and 443
+    #   NET_BIND_SERVICE — bind to privileged ports (80, 443, 465, 993)
     #   CHOWN           — chown log files to the nginx user at startup
     #   SETUID / SETGID — master process drops worker privileges to nginx:nginx
     cap_drop:
