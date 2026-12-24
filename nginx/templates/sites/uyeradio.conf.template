@@ -1,0 +1,87 @@
+# Public site of the radio. Pages, public API and the stream come from the uyeradio client container on
+# 127.0.0.1:8022, so they do not depend on uye-gate (127.0.0.1:8017), which serves logins and the rest of
+# the API. This only selects the route: the backend decides about access.
+
+# Pages and API; logins; new listeners and live updates. The last two have zones of their own: a listener
+# who reconnects must not compete with the pages.
+limit_req_zone   $client_net  zone=uyeradio_general:10m  rate=10r/s;
+limit_req_zone   $client_net  zone=uyeradio_login:10m    rate=30r/m;
+limit_req_zone   $client_net  zone=uyeradio_live:10m     rate=60r/m;
+limit_conn_zone  $client_net  zone=uyeradio_live_conn:10m;
+
+server {
+    include /etc/nginx/snippets/tls.conf;
+    server_name radio.uye.rocks;
+    ssl_certificate ${NGINX_SSL_CERT_PATH};
+    ssl_certificate_key ${NGINX_SSL_KEY_PATH};
+    # The client container sends the CSP and the other security headers. A second CSP would also apply.
+    include /etc/nginx/snippets/common-headers.conf;
+    include /etc/nginx/snippets/guard-rails.conf;
+    include /etc/nginx/snippets/busy-page.conf;
+
+    # Only the API takes uploads.
+    client_max_body_size 128k;
+    limit_conn  conn_per_net  100;
+
+    # The login callback carries a one-time code. Error log lines quote the full request, so only the
+    # access log, which redacts it, records failures.
+    location /auth/ {
+        limit_req   zone=uyeradio_login  burst=20  nodelay;
+        error_log   /var/log/nginx/error.log  crit;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    location /api/ {
+        limit_req   zone=uyeradio_general  burst=200  nodelay;
+        error_page  429  @api_busy;
+        client_max_body_size 8m;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    location /api/v1/public/ {
+        limit_req   zone=uyeradio_general  burst=200  nodelay;
+        error_page  429  @api_busy;
+        proxy_buffering     off;
+        proxy_read_timeout  1h;
+        proxy_pass  http://127.0.0.1:8022;
+    }
+
+    # Live updates (server-sent events), open as long as the page is.
+    location = /api/v1/public/events {
+        limit_req   zone=uyeradio_live  burst=60  nodelay;
+        limit_conn  uyeradio_live_conn  100;
+        error_page  429  @api_busy;
+        proxy_buffering     off;
+        proxy_read_timeout  1h;
+        proxy_pass  http://127.0.0.1:8022;
+    }
+
+    # The limits count only new connections; nothing ends a running one. A paused player reads nothing.
+    # The log would get one line per listener and reconnect; it only gets the refusals.
+    location /stream/ {
+        limit_req   zone=uyeradio_live  burst=60  nodelay;
+        limit_conn  uyeradio_live_conn  100;
+        access_log  off;
+        proxy_buffering     off;
+        proxy_read_timeout  1h;
+        send_timeout        1h;
+        proxy_pass  http://127.0.0.1:8022;
+    }
+
+    # The webhook of liquidsoap, metrics and health checks stay inside.
+    location ~ ^/(internal(/|$)|metrics(/|$)|(live|ready)$) {
+        return 404;
+    }
+
+    location / {
+        limit_req   zone=uyeradio_general  burst=200  nodelay;
+        proxy_pass  http://127.0.0.1:8022;
+    }
+
+    location @api_busy {
+        default_type  application/problem+json;
+        include       /etc/nginx/snippets/common-headers.conf;
+        add_header    Retry-After  60  always;
+        return 429  '{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"Too many requests. Wait a minute and try again."}';
+    }
+}

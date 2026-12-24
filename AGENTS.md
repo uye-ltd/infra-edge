@@ -89,7 +89,7 @@ uye-edge/
 │   │   ├── private-sites-access.conf # LAN and WireGuard allow list
 │   │   ├── auth-public.conf    # what the public locations of the Keycloak site share
 │   │   ├── auth-public-access.conf, lexikon-public-access.conf # who may open these sites: private or `allow all;`
-│   │   ├── busy-page.conf      # HTML page for 429 (auth, Lexikon)
+│   │   ├── busy-page.conf      # HTML page for 429 (auth, Lexikon, uyeradio)
 │   │   ├── guard-rails.conf    # $block_ua / $invalid_method checks, /.git* /.env* … → 404
 │   │   ├── health.conf         # /healthz and /nginx-status
 │   │   └── error-pages.conf    # JSON 429 / 5xx / 400 named locations
@@ -108,6 +108,7 @@ uye-edge/
 │   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
+│   │       ├── uyeradio.conf.template   → public site (radio.uye.rocks); logins and private API through uye-gate, live streams
 │   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP; admin area through uye-gate
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new site (not copied into the image)
@@ -223,7 +224,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `worker_processes auto` — nginx auto-detects CPU count; do not hardcode.
 - `worker_rlimit_nofile 65535` — must match or be less than the container's `ulimit -n`.
 - `worker_connections 4096` — max simultaneous connections per worker. Total capacity = workers × 4096.
-- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
+- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, uyeradio 128k (its `/api/` 8m), the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
 - Include order: static conf.d/ files first (`logging`, `gzip`, `security`, `ssl-params`, `proxy-params`), then templated files (`rate-limit`, `http-server`, `https-server`), then `generated/sites/*.conf`, then `local-sites/*.conf` (empty outside local). The order within the http block matters only for inheritance; nginx validates all references after full parsing.
 - The `stream` block includes `stream-logging.conf`, `ssl-params.conf` and `generated/stream/*.conf`. The entrypoint has its own mechanism for `*.stream-template` files; it is not used, because it writes to `/etc/nginx/stream-conf.d`, which is read-only in production. `mail.conf.template` is an ordinary template.
 
@@ -241,7 +242,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - Uses `log_format json_combined escape=json` — the `escape=json` flag properly escapes special characters (quotes, backslashes, control chars) in variable values. Without it, user-supplied input in `$http_user_agent` or `$args` can break JSON structure.
 - `$log_args` and `$log_referer` replace the query string and referrer with `[redacted]` for
   `auth.uye.rocks` and for login callbacks (`/login/generic_oauth` of Grafana, `/auth/` of uye-gate on
-  the Lexikon and uyepress sites), because they carry login codes, action tokens and ID tokens. The match is by
+  the Lexikon, uyepress and uyeradio sites), because they carry login codes, action tokens and ID tokens. The match is by
   address: parameter names can be percent-encoded. A new OAuth callback needs a line in both maps.
 - `error_log` lines quote the request with its query string and have no format setting. The auth
   site and the callbacks therefore log only `crit`; failures show up in the access log as
@@ -352,6 +353,21 @@ The open-source nginx uses passive health checks through `max_fails` and
 
 ---
 
+## uyeradio site (`uyeradio.conf.template`)
+
+- `/auth/` and `/api/` go to uye-gate, `/api/v1/public/`, `/stream/` and the pages to the web client, so listening
+  needs neither the gate nor Keycloak. `/internal`, `/metrics`, `/live` and `/ready` answer `404` here.
+- The contract is in `docs/deployment.md` of `uyeradio`. The client container sends the CSP and the other security
+  headers, so the site includes only `common-headers.conf`; a CSP here would apply as well.
+- **Open connections.** The stream and the live updates are not buffered and may be silent for an hour; a paused
+  player may stop reading for an hour (`send_timeout`). Their limits have zones of their own and count only new
+  requests, so no limit ends a running stream, and a visitor who is out of page requests can still reconnect.
+- `/stream/` has no access log, except for `429`, which `busy-page.conf` answers.
+- A reload keeps the old workers until their listeners leave; a new image ends every stream for a moment.
+- `guard-rails.conf` refuses players without a `User-Agent`.
+
+---
+
 ## Mail listeners (`stream/mail.conf.template`)
 
 | Port | Protocol | Upstream | Idle timeout |
@@ -374,7 +390,7 @@ The open-source nginx uses passive health checks through `max_fails` and
 
 ---
 
-## Rate limits (`auth`, `lexikon`, `press`)
+## Rate limits (`auth`, `lexikon`, `press`, `radio`)
 
 The key is `$client_net` from `rate-limit.conf.template`: the IPv4 address or the /64 network of an IPv6 address. The
 values are fixed in the site templates. They also apply on LAN, but not to `location /` of Keycloak.
@@ -391,8 +407,12 @@ uyepress keeps its older zones per address: `uyepress_auth` for the admin passwo
 | `lexikon_login` | `/auth/` | 30/min | 20 |
 | `lexikon_general` | pages and API | 10/s | 200 |
 | `uyepress_login` | `/auth/` of uyepress | 30/min | 20 |
+| `uyeradio_general` | pages and API of the radio | 10/s | 200 |
+| `uyeradio_login` | `/auth/` of the radio | 30/min | 20 |
+| `uyeradio_live` | new connections to `/stream/` and `/api/v1/public/events` | 60/min | 60 |
 
-`conn_per_net` allows 100 connections (HTTP/2: requests at a time). A registration or a reset takes three to five
+`conn_per_net` allows 100 connections (HTTP/2: requests at a time). On the radio `uyeradio_live_conn` allows 100 more for
+the stream and the live updates, which is about 50 listeners in one network. A registration or a reset takes three to five
 requests of `auth_mail`. `1r/m` is the slowest rate that nginx has, so this limit cannot protect a mailbox or the mail
 quota on its own: the pause between two mails to one account is set in `infra-keycloak`, the total in `uye-mail`.
 
@@ -410,6 +430,7 @@ Response headers are included at server level. Every site except
 - `security-headers-base.conf` — the same without a CSP (uyepress, which adds its own;
   Grafana, which gets none from the edge);
 - `common-headers.conf` — only HSTS and `X-Request-ID` (the other production sites;
+  the client container of uyeradio sends the rest itself;
   the full set could break their UIs).
 
 The default servers include none of them.
@@ -551,8 +572,8 @@ the paths from each env file and upstream hosts are mapped to 127.0.0.1 with
 `tests/config/mail.sh` (the mail listeners against a stand-in for the mail server) and
 `tests/config/private-sites.sh`, which starts nginx with the production templates and
 checks routing and source restrictions, the public Navidrome route, the allow list of
-`auth.uye.rocks` with attempts to get around it, the limits of `auth`, `lexikon` and `press`, the public pages of
-uyepress without uye-gate, HSTS and
+`auth.uye.rocks` with attempts to get around it, the limits of `auth`, `lexikon`, `press` and `radio`, the public pages of
+uyepress and the radio without uye-gate, the live streams, HSTS and
 `X-Request-ID`, body size limits and log redaction. It first checks who may open `auth` and
 `lexikon` as released and then opens both, so the rules are tested before the sites are public.
 
