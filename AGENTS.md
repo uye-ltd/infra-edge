@@ -52,6 +52,9 @@ Browser  ──HTTPS──▶  uye-edge (this repo)  ──HTTP──▶  Applic
 ## Strict scope boundary
 
 - NGINX handles: TLS, routing, rate limiting, compression, access logging, security headers, health checks.
+- It also ends TLS for two ports that are not HTTP: IMAP (993) and submission (465) of the owner's mail program.
+  The certificate and its key then stay in one container, and the mail server never sees them. nginx only passes
+  bytes on there; the mail server checks the login (see "Mail listeners").
 - NGINX does NOT handle: authentication, authorization, session management, JWT, business routing rules.
 - Never add business logic, auth checks, or Lua scripts to this repo.
 - Never add application-level services (databases, caches, app servers) to docker-compose.yml.
@@ -75,7 +78,8 @@ uye-edge/
 │   │   ├── logging.conf        # JSON log format definition + access_log / error_log directives
 │   │   ├── gzip.conf           # Gzip compression for all relevant MIME types
 │   │   ├── security.conf       # UA filter map, method filter map, server_tokens
-│   │   ├── ssl-params.conf     # TLS protocols, ciphers, session cache
+│   │   ├── stream-logging.conf # The same for the stream block (mail)
+│   │   ├── ssl-params.conf     # TLS protocols and ciphers, for http and stream
 │   │   └── proxy-params.conf   # Proxy headers, HTTP/1.1 keepalive, buffering, retry policy
 │   ├── snippets/               # Static server/location-level includes shared by all sites
 │   │   ├── tls.conf            # listen 443 ssl + http2 on
@@ -93,6 +97,7 @@ uye-edge/
 │   │   ├── rate-limit.conf.template     → generated/rate-limit.conf
 │   │   ├── http-server.conf.template    → generated/http-server.conf   (:80 redirect and health)
 │   │   ├── https-server.conf.template   → generated/https-server.conf  (:443 default server, unknown hosts → 444)
+│   │   ├── stream/mail.conf.template    → generated/stream/mail.conf   (:993 and :465, LAN/VPN only)
 │   │   └── sites/                       # one file per application
 │   │       ├── auth.conf.template       → Keycloak: pages of realm uye by allow list, the rest LAN/VPN only
 │   │       ├── navidrome.conf.template  → public site; icons from navidrome-hub's static container
@@ -103,7 +108,7 @@ uye-edge/
 │   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
-│   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP
+│   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP; admin area through uye-gate
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new site (not copied into the image)
 ├── scripts/
@@ -115,12 +120,14 @@ uye-edge/
 │   ├── observability/          # 'monitoring' profile: prometheus.yml, loki.yml,
 │   │                           #   config.alloy, grafana/{provisioning,dashboards}
 │   └── sites/
-│       └── demo.conf           # Static site on demo.localhost
+│       ├── demo.conf           # Static site on demo.localhost
+│       └── uye-gate-stub.conf  # uye-gate of press.localhost, on 127.0.0.1:8017 of the nginx container
 ├── tests/
 │   ├── config/
 │   │   ├── check-env-vars.sh   # ${VAR} in templates ⇔ .env.example ⇔ compose interpolation
 │   │   ├── compose-config.sh   # docker compose config for prod and prod+local
 │   │   ├── nginx-t.sh          # render templates with each env, nginx -t, gixy
+│   │   ├── mail.sh             # behaviour of the mail listeners (run by nginx-t.sh)
 │   │   ├── private-sites.sh    # behaviour of all production sites (run by nginx-t.sh)
 │   │   └── gixy.Dockerfile     # pinned gixy-ng image used by nginx-t.sh
 │   └── smoke/                  # hurl tests against the running local stack (`make smoke`)
@@ -216,8 +223,9 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `worker_processes auto` — nginx auto-detects CPU count; do not hardcode.
 - `worker_rlimit_nofile 65535` — must match or be less than the container's `ulimit -n`.
 - `worker_connections 4096` — max simultaneous connections per worker. Total capacity = workers × 4096.
-- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m, Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
+- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
 - Include order: static conf.d/ files first (`logging`, `gzip`, `security`, `ssl-params`, `proxy-params`), then templated files (`rate-limit`, `http-server`, `https-server`), then `generated/sites/*.conf`, then `local-sites/*.conf` (empty outside local). The order within the http block matters only for inheritance; nginx validates all references after full parsing.
+- The `stream` block includes `stream-logging.conf`, `ssl-params.conf` and `generated/stream/*.conf`. The entrypoint has its own mechanism for `*.stream-template` files; it is not used, because it writes to `/etc/nginx/stream-conf.d`, which is read-only in production. `mail.conf.template` is an ordinary template.
 
 ---
 
@@ -233,10 +241,10 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - Uses `log_format json_combined escape=json` — the `escape=json` flag properly escapes special characters (quotes, backslashes, control chars) in variable values. Without it, user-supplied input in `$http_user_agent` or `$args` can break JSON structure.
 - `$log_args` and `$log_referer` replace the query string and referrer with `[redacted]` for
   `auth.uye.rocks` and for login callbacks (`/login/generic_oauth` of Grafana, `/auth/` of uye-gate on
-  the Lexikon site), because they carry login codes, action tokens and ID tokens. The match is by
+  the Lexikon and uyepress sites), because they carry login codes, action tokens and ID tokens. The match is by
   address: parameter names can be percent-encoded. A new OAuth callback needs a line in both maps.
 - `error_log` lines quote the request with its query string and have no format setting. The auth
-  site and both callbacks therefore log only `crit`; failures show up in the access log as
+  site and the callbacks therefore log only `crit`; failures show up in the access log as
   `status` and `upstream_status`. `private-sites.sh` checks both logs.
 - `buffer=32k flush=5s` on `access_log` — log lines are buffered in memory and flushed every 5 seconds. This reduces I/O at high RPS but means up to 5 seconds of logs can be lost on hard crash. Acceptable for an edge gateway.
 - `$upstream_response_time` is an empty string for requests served directly by nginx (`escape=json` logs a missing value as empty, not `-`). This is normal and must be handled in any log processing pipeline.
@@ -257,7 +265,8 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 
 - `ssl_prefer_server_ciphers off` — for TLS 1.3 this is meaningless (client always chooses); for TLS 1.2 this lets the client pick from the allowed list rather than forcing server order. Mozilla Intermediate profile recommends `off`.
 - `ssl_session_tickets off` — session tickets compromise forward secrecy if the ticket key leaks. Disabled in favor of session cache.
-- `ssl_session_cache shared:SSL:50m` — 50 MB shared across all workers. 1 MB ≈ 4000 sessions. 50 MB handles ~200k concurrent sessions.
+- The file is included by the `http` and the `stream` block. nginx refuses one cache for both, so `ssl_session_cache` is in `nginx.conf`.
+- `ssl_session_cache shared:SSL:50m` (`http`) — 50 MB shared across all workers. 1 MB ≈ 4000 sessions. 50 MB handles ~200k concurrent sessions.
 - All production sites share the `edge-sites` SAN certificate. OCSP stapling is not configured: the certificate has no OCSP URL.
 - DH params are commented out. If re-enabled, generate with `openssl dhparam -out /etc/nginx/ssl/dhparam.pem 2048` (takes ~30s). Mount the file into the container.
 
@@ -331,10 +340,46 @@ The open-source nginx uses passive health checks through `max_fails` and
 
 ---
 
-## Rate limits (`auth`, `lexikon`)
+## uyepress site (`uyepress.conf.template`)
+
+- `/auth/` and `/api/` go to uye-gate, `/api/v1/public/` and the pages to the web client. The public site must
+  work without the gate, so never move a public route behind it.
+- The routes do not protect anything: the web client passes `/api/` on as well, and the backend checks the login of
+  every request.
+- nginx picks the route by the decoded path without `..` and double slashes and passes the original path on; the
+  gate refuses `.` and `..` segments. `private-sites.sh` checks such paths.
+- `/auth`, `/api` and `/api/v1/public` without the last slash answer `301`.
+
+---
+
+## Mail listeners (`stream/mail.conf.template`)
+
+| Port | Protocol | Upstream | Idle timeout |
+|---|---|---|---|
+| 993 | IMAP | `127.0.0.1:10993` | 35 min; a mail program that waits for mail (IDLE) may be silent for 29 |
+| 465 | submission | `127.0.0.1:10465` | 10 min |
+
+- The contract with the mail server is in `server/README.md` of `uye-mail`. nginx connects without TLS and always sends
+  the PROXY protocol v1 with the client's address. The mail server demands it, so change both sides together.
+- Only LAN and WireGuard: the same `private-sites-access.conf` as the sites. nginx closes other connections before the
+  TLS handshake. The guest network `10.0.1.0/24` and all IPv6 clients are refused.
+- 30 connections per address on both ports together, 10 s for the TLS handshake, 5 s to reach the mail server.
+- The upstreams are fixed addresses, so nginx starts and stays healthy without the mail server; clients are then
+  disconnected (`502` in the log).
+- The access log gets one line when a connection **ends**, with `server_port` and without `http_host`. The meaning of
+  `status` is in `stream-logging.conf`.
+- `mail.uye.rocks` has no site: on :443 the default server closes the connection (444).
+- An open mail connection keeps the old worker alive after a reload, with the old configuration, and a stop of the
+  container then takes the full grace period of Docker (10 s).
+
+---
+
+## Rate limits (`auth`, `lexikon`, `press`)
 
 The key is `$client_net` from `rate-limit.conf.template`: the IPv4 address or the /64 network of an IPv6 address. The
 values are fixed in the site templates. They also apply on LAN, but not to `location /` of Keycloak.
+uyepress keeps its older zones per address: `uyepress_auth` for the admin password and `uyepress_general` for the rest
+("Environment variables").
 
 | Zone | Requests | Rate | Burst |
 |---|---|---|---|
@@ -345,6 +390,7 @@ values are fixed in the site templates. They also apply on LAN, but not to `loca
 | `lexikon_token` | API with `Bearer lx_…`, valid or not | 120/min | 60 |
 | `lexikon_login` | `/auth/` | 30/min | 20 |
 | `lexikon_general` | pages and API | 10/s | 200 |
+| `uyepress_login` | `/auth/` of uyepress | 30/min | 20 |
 
 `conn_per_net` allows 100 connections (HTTP/2: requests at a time). A registration or a reset takes three to five
 requests of `auth_mail`. `1r/m` is the slowest rate that nginx has, so this limit cannot protect a mailbox or the mail
@@ -479,6 +525,7 @@ because a single-file bind mount cannot be created inside the `:ro` templates
 mount. `demo.localhost` exercises the multi-site setup: own `demo_backend`
 upstream and `demo_general` zone, shared snippets, Host/SNI isolation. New local
 hostnames must also be added to `HOSTS` in `generate-local-certs.sh`.
+`uye-gate-stub.conf` answers for uye-gate, whose address is fixed in the site templates.
 
 Single-file bind mounts (`local/*-stub.conf`) pin the file's inode: editors that
 save by replacing the file are not seen by the running container — recreate it
@@ -501,9 +548,11 @@ and a freshly generated local env, runs the image's envsubst step, `nginx -t`, t
 gixy (static security analysis) on the rendered config. Dummy certs are mounted at
 the paths from each env file and upstream hosts are mapped to 127.0.0.1 with
 `--add-host`, because nginx resolves upstreams at config-test time. It then runs
+`tests/config/mail.sh` (the mail listeners against a stand-in for the mail server) and
 `tests/config/private-sites.sh`, which starts nginx with the production templates and
 checks routing and source restrictions, the public Navidrome route, the allow list of
-`auth.uye.rocks` with attempts to get around it, the limits of `auth` and `lexikon`, HSTS and
+`auth.uye.rocks` with attempts to get around it, the limits of `auth`, `lexikon` and `press`, the public pages of
+uyepress without uye-gate, HSTS and
 `X-Request-ID`, body size limits and log redaction. It first checks who may open `auth` and
 `lexikon` as released and then opens both, so the rules are tested before the sites are public.
 

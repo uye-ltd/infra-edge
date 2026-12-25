@@ -3,6 +3,7 @@
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
 Keycloak, Grafana, Filebrowser, Portainer, uyepress, Lexikon, SHM, Plex and proxy-service.
+It also ends TLS for the mail program of the owner (IMAP and submission).
 
 ```
 Browser / Client
@@ -39,13 +40,15 @@ uye-edge/
 │   │   ├── logging.conf        # JSON access log format
 │   │   ├── gzip.conf           # Gzip compression settings
 │   │   ├── security.conf       # UA filtering, method blocking, maps
-│   │   ├── ssl-params.conf     # TLS protocols, ciphers, session cache
+│   │   ├── stream-logging.conf # JSON log of the mail listeners
+│   │   ├── ssl-params.conf     # TLS protocols and ciphers
 │   │   └── proxy-params.conf   # Upstream headers, buffering, timeouts
 │   ├── snippets/               # Shared server/location includes (headers, access list, guard rails, health, errors, TLS)
 │   ├── templates/              # envsubst templates → /etc/nginx/generated/ at startup
 │   │   ├── rate-limit.conf.template
 │   │   ├── http-server.conf.template   # :80 default server (health, redirect)
 │   │   ├── https-server.conf.template  # :443 default server (unknown hosts → 444)
+│   │   ├── stream/mail.conf.template   # :993 and :465, TLS for the mail program
 │   │   └── sites/                      # Nine production site templates
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new application site
@@ -56,9 +59,9 @@ uye-edge/
 │   ├── demo-stub.conf          # upstream stub for the demo site
 │   ├── uyepress-stub.conf      # upstream stub for press.localhost
 │   ├── observability/          # local Prometheus / Loki / Alloy / Grafana configs
-│   └── sites/                  # local-only demo.conf
+│   └── sites/                  # local-only demo.conf and uye-gate-stub.conf
 └── tests/
-    ├── config/                 # env-var sync, compose config, nginx -t + gixy, private-sites.sh
+    ├── config/                 # env-var sync, compose config, nginx -t + gixy, private-sites.sh, mail.sh
     └── smoke/                  # hurl smoke tests (`make smoke`)
 ```
 
@@ -137,12 +140,19 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `portainer.uye.rocks` | `127.0.0.1:9000` | LAN and WireGuard |
 | `auth.uye.rocks` | `127.0.0.1:8016` | LAN and WireGuard (Keycloak; query strings are not logged). The pages of realm `uye` have an allow list and limits |
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
-| `press.uye.rocks` | `127.0.0.1:8012` | public (own CSP, strict login rate limit) |
+| `press.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8012` (everything else, `/api/v1/public/` included) | public (own CSP, strict login rate limit) |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
 | `plex.uye.rocks` | `127.0.0.1:32400` | LAN, WireGuard and friends' devices in `10.0.1.0/24` (query strings are not logged) |
 | `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | public, with limits (`/metrics` blocked) |
 
 `auth` and `lexikon` are opened by one line each, in `nginx/snippets/auth-public-access.conf` and `nginx/snippets/lexikon-public-access.conf`; reverting that change closes the site again. The order of the opening is in `docs/rollout.md` of `infra-keycloak`. On `auth.uye.rocks` only the pages of realm `uye` can become public; the admin console and the other realms stay on LAN and WireGuard.
+
+Two ports are not HTTP. nginx ends TLS there and passes the bytes on with the PROXY protocol; the mail server (`uye-mail`) checks the login. Limits are in AGENTS.md, "Mail listeners".
+
+| Address | Backend | Access |
+|---|---|---|
+| `mail.uye.rocks:993` (IMAP) | `127.0.0.1:10993` | LAN and WireGuard |
+| `mail.uye.rocks:465` (submission) | `127.0.0.1:10465` | LAN and WireGuard |
 
 The server has already passed its Caddy-to-NGINX migration. A bad signature or unavailable registry leaves the running container unchanged. Executor status is authoritative.
 
@@ -221,6 +231,10 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
 ## Security notes
 
 - TLS 1.0 and 1.1 are disabled. Only TLS 1.2 and 1.3 are accepted.
+- **Public DNS records of this server are "DNS only" at Cloudflare, never "Proxied".** Behind the proxy the edge sees the addresses of Cloudflare instead of the visitors: the limits hit everybody at once and the logs lose the client. Networks in Russia have also cut transfers from Cloudflare after 16 KB. The proxy would not hide the address of the server, because mail and VPN need it in public DNS. Before a site is switched to "Proxied":
+  - take the client address from `CF-Connecting-IP` (`real_ip_header`), and only from the networks of Cloudflare (`set_real_ip_from`), never from `X-Forwarded-For`: a client can put a LAN address there;
+  - refuse requests to that site that come neither through Cloudflare nor from LAN and WireGuard;
+  - download more than 16 KB through Cloudflare from Russian mobile networks.
 - Every site sends HSTS with a 2-year max-age and `preload` to prevent downgrade attacks (on `auth.uye.rocks` Keycloak sends its own). The other security headers are sent only by uyepress and Grafana.
 - `auth` and `lexikon` limit requests per IPv4 address or IPv6 /64 network and answer `429` with a readable page (the API of Lexikon with problem details); the values are in AGENTS.md, "Rate limits".
 - Of the `Upgrade` requests only WebSocket reaches an upstream.
@@ -228,5 +242,5 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
   - Empty `User-Agent` and known scanner signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `zgrab`) return `403`.
   - `TRACE` and `TRACK` methods return `405`.
   - Any path segment starting with `.git`, `.env`, `.htaccess`, `.htpasswd`, `.DS_Store` (e.g. `/.git/config`, `/.env.local`) returns `404`.
-- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m, Lexikon `/api/` 1m, public pages of Keycloak 128k, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
+- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, public pages of Keycloak 128k, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
 - To add IP blocklists, uncomment and populate the `geo $blocked_ip` block in `nginx/conf.d/security.conf` and add `if ($blocked_ip) { return 403; }` to `nginx/snippets/guard-rails.conf` (covers only the sites that include it).

@@ -33,4 +33,4 @@ RUN mkdir -p /etc/nginx/generated /etc/nginx/local-sites /etc/nginx/ssl \
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["curl", "-fsS", "-o", "/dev/null", "http://localhost/healthz"]
 
-EXPOSE 80 443
+EXPOSE 80 443 465 993

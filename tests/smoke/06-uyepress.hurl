@@ -15,11 +15,26 @@ HTTP 200
 jsonpath "$.service" == "uyepress-stub"
 jsonpath "$.path" == "/api/v1/public/reviews"
 
+# The admin area goes through uye-gate.
+GET https://press.localhost/api/v1/reviews
+HTTP 200
+[Asserts]
+jsonpath "$.service" == "uye-gate-stub"
+jsonpath "$.host" == "press.localhost"
+jsonpath "$.path" == "/api/v1/reviews"
+header "Content-Security-Policy" exists
+
+GET https://press.localhost/auth/login?next=/admin
+HTTP 200
+[Asserts]
+jsonpath "$.service" == "uye-gate-stub"
+jsonpath "$.path" == "/auth/login?next=/admin"
+
 POST https://press.localhost/api/v1/auth/login
 {"password": "x"}
 HTTP 200
 [Asserts]
-jsonpath "$.service" == "uyepress-stub"
+jsonpath "$.service" == "uye-gate-stub"
 jsonpath "$.method" == "POST"
 
 GET https://press.localhost/healthz
