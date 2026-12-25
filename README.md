@@ -231,6 +231,10 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
 ## Security notes
 
 - TLS 1.0 and 1.1 are disabled. Only TLS 1.2 and 1.3 are accepted.
+- **Public DNS records of this server are "DNS only" at Cloudflare, never "Proxied".** Behind the proxy the edge sees the addresses of Cloudflare instead of the visitors: the limits hit everybody at once and the logs lose the client. Networks in Russia have also cut transfers from Cloudflare after 16 KB. The proxy would not hide the address of the server, because mail and VPN need it in public DNS. Before a site is switched to "Proxied":
+  - take the client address from `CF-Connecting-IP` (`real_ip_header`), and only from the networks of Cloudflare (`set_real_ip_from`), never from `X-Forwarded-For`: a client can put a LAN address there;
+  - refuse requests to that site that come neither through Cloudflare nor from LAN and WireGuard;
+  - download more than 16 KB through Cloudflare from Russian mobile networks.
 - Every site sends HSTS with a 2-year max-age and `preload` to prevent downgrade attacks (on `auth.uye.rocks` Keycloak sends its own). The other security headers are sent only by uyepress and Grafana.
 - `auth` and `lexikon` limit requests per IPv4 address or IPv6 /64 network and answer `429` with a readable page (the API of Lexikon with problem details); the values are in AGENTS.md, "Rate limits".
 - Of the `Upgrade` requests only WebSocket reaches an upstream.
