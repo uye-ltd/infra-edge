@@ -2,7 +2,8 @@
 # Exercise all production site templates inside an isolated container network
 # namespace: routing, private-site source restrictions, the public Navidrome
 # site, the public parts of Keycloak and Lexikon with their limits, the split of
-# uyepress between its client and uye-gate, common headers, request body limits
+# uyepress and of the radio between their clients and uye-gate, the live streams of the
+# radio, common headers, request body limits
 # and credential redaction in the access log.
 # Run by nginx-t.sh.
 set -eu
@@ -14,7 +15,8 @@ fail() {
 
 for address in 192.168.1.15 192.168.1.20 192.168.1.1 10.0.0.2 10.0.0.3 10.0.0.4 10.0.1.4 198.51.100.20 \
     198.51.100.21 198.51.100.22 198.51.100.23 198.51.100.24 198.51.100.25 198.51.100.26 198.51.100.27 198.51.100.28 \
-    198.51.100.29 198.51.100.30 198.51.100.31 198.51.100.32 198.51.100.33; do
+    198.51.100.29 198.51.100.30 198.51.100.31 198.51.100.32 198.51.100.33 \
+    198.51.100.40 198.51.100.41 198.51.100.42 198.51.100.43 198.51.100.44 198.51.100.45; do
     ip addr add "$address/32" dev lo
 done
 for address in 2001:db8:0:1::1 2001:db8:0:1:ffff::2 2001:db8:0:2::1; do
@@ -52,6 +54,28 @@ server {
 server {
     listen 127.0.0.1:8012;
     return 200 "uyepress:$http_host:$request_uri";
+}
+server {
+    listen 127.0.0.1:8022;
+    client_max_body_size 0;
+    # Its lines would hide what the edge itself logs for the stream.
+    access_log off;
+
+    # Like the real client.
+    add_header Content-Security-Policy "default-src 'self'" always;
+    add_header X-Request-ID upstream-id;
+
+    location / {
+        return 200 "uyeradio:$http_host:$request_uri";
+    }
+
+    # An answer that never ends: 8 KB at once, then 1 KB per second.
+    location ~ ^/(stream/endless|api/v1/public/events)$ {
+        root /tmp/endless;
+        try_files /body =404;
+        limit_rate_after 8k;
+        limit_rate 1k;
+    }
 }
 server {
     listen 127.0.0.1:3000;
@@ -140,6 +164,9 @@ server {
     }
 }
 NGINX
+mkdir -p /tmp/endless
+head -c 65536 /dev/zero | tr '\0' x >/tmp/endless/body
+chmod -R a+rX /tmp/endless
 # uye-gate has its own file, so that it can be stopped below.
 cat > /etc/nginx/local-sites/private-test-gate.conf <<'NGINX'
 server {
@@ -351,9 +378,42 @@ expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwar
     -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
     -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
 
+# The radio is public. Pages, public API and the stream do not pass uye-gate.
+host=radio.uye.rocks
+source=198.51.100.40
+for path in '/api/v1/me?x=%2F' /api/v1/users/x /api/v1/publicx /api/ '/auth/login?next=/x' /auth/callback /auth/register /auth/logout \
+    //api/v1/me /%61pi/v1/me /api/v1/public/../me /api/v1/public/..%2Fme /internal/..%2Fapi/v1/me; do
+    expect_body "gate:$host:$path" "$path" --path-as-is "https://$host$path"
+done
+for path in / '/users/someone?x=%2F' /assets/x.js /config.js /authx /streams '/api/v1/public/channels?q=%2F' \
+    /api/v1/public/covers/x.webp /stream/traumprinz /stream/status-json.xsl /api/v1/me/..%2Fpublic/channels /livex; do
+    expect_body "uyeradio:$host:$path" "$path" --path-as-is "https://$host$path"
+done
+source=198.51.100.41
+for path in /internal /internal/ /internal/tracks //internal/tracks /api/../internal/tracks /auth/..%2Finternal/tracks \
+    /stream/%2E%2E/internal/tracks /%69nternal/tracks /metrics /metrics/ /stream/../metrics /live /ready /api/%2E%2E/ready \
+    /api/v1/public/..%2F..%2F..%2Finternal/tracks; do
+    expect_status 404 "$path" --path-as-is "https://$host$path"
+    expect_status 404 "POST $path" --path-as-is -d x=1 "https://$host$path"
+done
+expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
+    -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
+    -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
+# The CSP comes from the client alone.
+for path in / /stream/x /api/v1/public/channels; do
+    count=$(request -D - -o /dev/null "https://$host$path" | grep -ci '^content-security-policy:' || true)
+    [ "$count" = 1 ] || fail "$host sent $count policies for $path, expected one"
+done
+# Nothing is buffered: the first 8 KB of an answer that takes a minute arrive at once.
+for path in /stream/endless /api/v1/public/events; do
+    size=$(curl -ksS --max-time 2 --interface "$source" --resolve "$host:443:127.0.0.1" -o /dev/null \
+        -w '%{size_download}' "https://$host$path" 2>/dev/null || true)
+    if [ "$size" -lt 8192 ] || [ "$size" -ge 65536 ]; then fail "$host: $path delivered $size bytes in 2 seconds"; fi
+done
+
 source=10.0.0.2
 for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
-    proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
+    proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks radio.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
     headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
     for header in Strict-Transport-Security X-Request-ID; do
         count=$(printf '%s\n' "$headers" | grep -ci "^$header:" || true)
@@ -395,7 +455,18 @@ for size in 131072:200 131073:413; do
     expect_status "${size#*:}" "${size%:*} bytes to /auth/" --data-binary @/tmp/upload "https://$host/auth/logout"
 done
 
+# Only the API of the radio takes uploads.
+host=radio.uye.rocks
+source=198.51.100.41
+for case in /api/v1/me:8388608:200 /api/v1/me:8388609:413 /auth/logout:131072:200 /auth/logout:131073:413 \
+    /x:131073:413 /stream/x:131073:413 /api/v1/public/x:131073:413; do
+    path=${case%%:*} size=${case#*:}
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    expect_status "${size#*:}" "${size%:*} bytes to $path" --data-binary @/tmp/upload "https://$host$path"
+done
+
 host=filebrowser.uye.rocks
+source=10.0.0.2
 request -o /dev/null "https://$host/?auth=secret" || fail "$host: request with auth= failed"
 request -o /dev/null -H "Referer: https://$host/?token=secret" "https://$host/" || fail "$host: request with Referer failed"
 request -o /dev/null "https://$host/?page=visible" || fail "$host: request with page= failed"
@@ -562,6 +633,35 @@ source=198.51.100.31
 expect_limit 6 7 'passwords' "https://$host/api/v1/auth/login?n=[1-12]"
 source=198.51.100.32
 expect_limit 101 125 'pages, public API and admin API together' "https://$host/{x,api/v1/public/x,api/v1/reviews}?n=[1-50]"
+
+host=radio.uye.rocks
+source=198.51.100.42
+expect_limit 201 240 'pages, public API and private API together' "https://$host/{x,api/v1/public/x,api/v1/me}?n=[1-90]"
+headers=$(request -D - "https://$host/api/v1/public/channels") || fail "$host: limited request failed"
+for expected in ' 429' 'content-type: application/problem+json' 'retry-after: 60' 'strict-transport-security:'; do
+    printf '%s\n' "$headers" | grep -qi "$expected" || fail "$host: the limit of the API answers without '$expected'"
+done
+expect_status 200 'the stream for a client that is out of pages' "https://$host/stream/x"
+expect_status 200 'a login of a client that is out of pages' "https://$host/auth/login"
+source=198.51.100.43
+expect_limit 61 65 'new listeners' "https://$host/stream/x?n=[1-80]"
+expect_status 200 'the pages of a client that is out of new listeners' "https://$host/"
+expect_limit 21 24 'logins' "https://$host/auth/login?n=[1-30]"
+# A running stream survives both: the limits are for new requests.
+source=198.51.100.44
+request --max-time 6 -o /tmp/listener "https://$host/stream/endless" 2>/dev/null &
+listener=$!
+sleep 1
+before=$(wc -c </tmp/listener)
+request -o /dev/null "https://$host/{stream/x,x}?n=[1-250]" || fail "$host: requests beside a listener failed"
+expect_status 429 'new listeners beside a listener' "https://$host/stream/x"
+wait "$listener" || true
+after=$(wc -c </tmp/listener)
+[ "$after" -gt "$before" ] || fail "$host: the limits stopped a running stream"
+source=198.51.100.45
+expect_status 403 'no User-Agent' -A '' "https://$host/"
+expect_status 404 'a dotfile' "https://$host/.env"
+
 host=auth.uye.rocks
 source=10.0.0.3
 
@@ -597,6 +697,10 @@ source=198.51.100.33
 callback
 request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
 curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+host=radio.uye.rocks
+source=198.51.100.45
+callback
+request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
 host=lexikon.uye.rocks
 source=10.0.0.3
 rm /etc/nginx/local-sites/private-test-gate.conf
@@ -621,15 +725,25 @@ for path in / /admin/login /api/v1/public/reviews /api/v1/public/covers/x/image;
     expect_body "uyepress:$host:$path" "$path without the gate" "https://$host$path"
 done
 
+# Listeners do not notice the gate.
+host=radio.uye.rocks
+source=198.51.100.45
+callback
+expect_status 502 'private API without the gate' "https://$host/api/v1/me"
+for path in / /api/v1/public/channels /stream/yurets; do
+    expect_body "uyeradio:$host:$path" "$path without the gate" "https://$host$path"
+done
+
 # Quitting flushes the buffered access log.
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
 grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string is missing from the access log'
 [ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 18 ] || fail 'login requests are missing from the access log'
-[ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 12 ] || fail 'login callbacks are missing from the access log'
+[ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 16 ] || fail 'login callbacks are missing from the access log'
 grep '"uri":"/auth/callback"' "$log" | grep -q '"status":502' || fail 'a failed login callback is not in the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
+if grep '"uri":"/stream/' "$log" | grep -v '"status":429' >&2; then fail 'the stream is in the access log'; fi
 if grep -qE '(auth|token)=secret' "$log"; then
     fail 'credentials from the query string or Referer reached the access log'
 fi
