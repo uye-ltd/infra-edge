@@ -41,6 +41,8 @@ for proto in --http1.1 --http2; do
 done
 expect_dropped "retired navidromed.uye.rocks" --insecure \
     --connect-to "navidromed.uye.rocks:443:$EDGE:443" https://navidromed.uye.rocks/
+expect_dropped "mail.uye.rocks has no site" --insecure \
+    --connect-to "mail.uye.rocks:443:$EDGE:443" https://mail.uye.rocks/
 
 [ "$fail" -eq 0 ] && echo "smoke: OK"
 exit "$fail"

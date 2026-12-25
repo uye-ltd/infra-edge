@@ -66,11 +66,19 @@ check local "$WORK/env.local" \
     --add-host uyepress-stub:127.0.0.1 \
     -v "$ROOT/local/sites:/etc/nginx/local-sites:ro"
 
+# Run a test script inside an isolated container with the production templates.
+behaviour() {
+    docker run --rm --network none --cap-add NET_ADMIN --sysctl net.ipv6.conf.all.disable_ipv6=0 --env-file .env.example \
+        -v "$WORK/cert.pem:$(env_value .env.example NGINX_SSL_CERT_PATH):ro" \
+        -v "$WORK/key.pem:$(env_value .env.example NGINX_SSL_KEY_PATH):ro" \
+        -v "$ROOT/tests/config/$1:/$1:ro" \
+        --entrypoint sh "$IMAGE" "/$1"
+}
+
+echo "==> TLS for the mail program"
+behaviour mail.sh
+
 echo "==> private site routing and source restrictions"
-docker run --rm --network none --cap-add NET_ADMIN --sysctl net.ipv6.conf.all.disable_ipv6=0 --env-file .env.example \
-    -v "$WORK/cert.pem:$(env_value .env.example NGINX_SSL_CERT_PATH):ro" \
-    -v "$WORK/key.pem:$(env_value .env.example NGINX_SSL_KEY_PATH):ro" \
-    -v "$ROOT/tests/config/private-sites.sh:/private-sites.sh:ro" \
-    --entrypoint sh "$IMAGE" /private-sites.sh
+behaviour private-sites.sh
 
 echo "nginx config: OK"
