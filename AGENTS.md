@@ -108,6 +108,7 @@ uye-edge/
 │   │       ├── plex.conf.template       → LAN/VPN-only site, also open to friends (10.0.1.0/24)
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
+│   │       ├── uyecast.conf.template    → LAN/VPN-only site (cast.uye.rocks); logins and API through uye-gate
 │   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP; admin area through uye-gate
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new site (not copied into the image)
@@ -223,7 +224,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - `worker_processes auto` — nginx auto-detects CPU count; do not hardcode.
 - `worker_rlimit_nofile 65535` — must match or be less than the container's `ulimit -n`.
 - `worker_connections 4096` — max simultaneous connections per worker. Total capacity = workers × 4096.
-- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
+- `client_max_body_size 10m` — the global default, hardcoded here, not env-templated. Sites override it: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, uyecast `/api/` 11m, the public pages of Keycloak 128k, Filebrowser and Portainer unlimited (`0`) with `proxy_request_buffering off`, so uploads are streamed rather than spooled to tmpfs.
 - Include order: static conf.d/ files first (`logging`, `gzip`, `security`, `ssl-params`, `proxy-params`), then templated files (`rate-limit`, `http-server`, `https-server`), then `generated/sites/*.conf`, then `local-sites/*.conf` (empty outside local). The order within the http block matters only for inheritance; nginx validates all references after full parsing.
 - The `stream` block includes `stream-logging.conf`, `ssl-params.conf` and `generated/stream/*.conf`. The entrypoint has its own mechanism for `*.stream-template` files; it is not used, because it writes to `/etc/nginx/stream-conf.d`, which is read-only in production. `mail.conf.template` is an ordinary template.
 
@@ -241,7 +242,7 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - Uses `log_format json_combined escape=json` — the `escape=json` flag properly escapes special characters (quotes, backslashes, control chars) in variable values. Without it, user-supplied input in `$http_user_agent` or `$args` can break JSON structure.
 - `$log_args` and `$log_referer` replace the query string and referrer with `[redacted]` for
   `auth.uye.rocks` and for login callbacks (`/login/generic_oauth` of Grafana, `/auth/` of uye-gate on
-  the Lexikon and uyepress sites), because they carry login codes, action tokens and ID tokens. The match is by
+  the Lexikon, uyepress and uyecast sites), because they carry login codes, action tokens and ID tokens. The match is by
   address: parameter names can be percent-encoded. A new OAuth callback needs a line in both maps.
 - `error_log` lines quote the request with its query string and have no format setting. The auth
   site and the callbacks therefore log only `crit`; failures show up in the access log as
@@ -349,6 +350,17 @@ The open-source nginx uses passive health checks through `max_fails` and
 - nginx picks the route by the decoded path without `..` and double slashes and passes the original path on; the
   gate refuses `.` and `..` segments. `private-sites.sh` checks such paths.
 - `/auth`, `/api` and `/api/v1/public` without the last slash answer `301`.
+
+---
+
+## uyecast site (`uyecast.conf.template`)
+
+- LAN and WireGuard only, no rate limits. `/auth/` and `/api/` go to uye-gate, the pages to the web client on
+  `127.0.0.1:8018`; `/live` and `/ready` answer `404`.
+- The contract is in `docs/deployment.md` of `uyecast`. The client container sends the CSP, so the site
+  includes only `common-headers.conf`.
+- `/api/` takes 11 MiB for cover uploads; uye-gate needs the same limit (`APP_SITES__UYECAST__MAX_BODY_BYTES`).
+- `/api/v1/audio/` is not buffered, passes ranges, and lets a paused player be silent for an hour.
 
 ---
 

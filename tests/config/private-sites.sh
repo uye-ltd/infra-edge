@@ -2,7 +2,7 @@
 # Exercise all production site templates inside an isolated container network
 # namespace: routing, private-site source restrictions, the public Navidrome
 # site, the public parts of Keycloak and Lexikon with their limits, the split of
-# uyepress between its client and uye-gate, common headers, request body limits
+# uyepress between its client and uye-gate, the private site of uyecast, common headers, request body limits
 # and credential redaction in the access log.
 # Run by nginx-t.sh.
 set -eu
@@ -52,6 +52,17 @@ server {
 server {
     listen 127.0.0.1:8012;
     return 200 "uyepress:$http_host:$request_uri";
+}
+server {
+    listen 127.0.0.1:8018;
+    client_max_body_size 0;
+
+    # Like the real client.
+    add_header Content-Security-Policy "default-src 'self'" always;
+
+    location / {
+        return 200 "uyecast:$http_host:$request_uri";
+    }
 }
 server {
     listen 127.0.0.1:3000;
@@ -140,6 +151,9 @@ server {
     }
 }
 NGINX
+mkdir -p /tmp/endless
+head -c 65536 /dev/zero | tr '\0' x >/tmp/endless/body
+chmod -R a+rX /tmp/endless
 # uye-gate has its own file, so that it can be stopped below.
 cat > /etc/nginx/local-sites/private-test-gate.conf <<'NGINX'
 server {
@@ -148,6 +162,17 @@ server {
 
     location / {
         return 200 "gate:$http_host:$request_uri";
+    }
+
+    # A file of the audio API, which answers ranges, and one that never ends.
+    location = /api/v1/audio/file {
+        alias /tmp/endless/body;
+    }
+
+    location = /api/v1/audio/endless {
+        alias /tmp/endless/body;
+        limit_rate_after 8k;
+        limit_rate 1k;
     }
 
     location = /auth/forwarded {
@@ -351,8 +376,46 @@ expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwar
     -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
     -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
 
+# uyecast is private. Logins and the API pass uye-gate, the rest is the web client.
+host=cast.uye.rocks
+for source in 192.168.1.20 10.0.0.2; do
+    for path in '/auth/login?next=/x' /auth/callback /auth/logout '/api/v1/me?x=%2F' /api/v1/covers /api/ \
+        //api/v1/me /api/v1/audio/spotify:x; do
+        expect_body "gate:$host:$path" "$path" --path-as-is "https://$host$path"
+    done
+    for path in / '/programmes/x?q=%2F' /assets/x.js /config.js /authx /livex /readyz /internal/backchannel-logout; do
+        expect_body "uyecast:$host:$path" "$path" --path-as-is "https://$host$path"
+    done
+done
+for path in /live /ready //ready /api/../live /%6cive; do
+    expect_status 404 "$path" --path-as-is "https://$host$path"
+done
+for source in 127.0.0.1 10.0.1.4 198.51.100.20; do
+    for path in / /auth/login /api/v1/me /api/v1/audio/file; do
+        expect_status 403 "$path" -H 'X-Forwarded-For: 10.0.0.2' "https://$host$path"
+    done
+done
 source=10.0.0.2
-for host in grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
+expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
+    -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
+    -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
+count=$(request -D - -o /dev/null "https://$host/" | grep -ci '^content-security-policy:' || true)
+[ "$count" = 1 ] || fail "$host sent $count policies, expected one"
+answer=$(request -o /dev/null -w '%{http_code}:%{size_download}' -H 'Range: bytes=100-199' "https://$host/api/v1/audio/file") ||
+    fail "$host: range request failed"
+[ "$answer" = 206:100 ] || fail "$host answered a range of the audio with $answer"
+size=$(curl -ksS --max-time 2 --interface "$source" --resolve "$host:443:127.0.0.1" -o /dev/null \
+    -w '%{size_download}' "https://$host/api/v1/audio/endless" 2>/dev/null || true)
+if [ "$size" -lt 8192 ] || [ "$size" -ge 65536 ]; then fail "$host: the audio delivered $size bytes in 2 seconds"; fi
+# Covers: 11 MiB to the API, the usual 10 MiB elsewhere.
+for case in /api/v1/covers:11534336:200 /api/v1/covers:11534337:413 /x:11534336:413 /auth/logout:11534336:413; do
+    path=${case%%:*} size=${case#*:}
+    head -c "${size%:*}" /dev/zero >/tmp/upload
+    expect_status "${size#*:}" "${size%:*} bytes to $path" --data-binary @/tmp/upload "https://$host$path"
+done
+
+source=10.0.0.2
+for host in cast.uye.rocks grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
     proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
     headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
     for header in Strict-Transport-Security X-Request-ID; do
@@ -597,6 +660,13 @@ source=198.51.100.33
 callback
 request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
 curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+host=cast.uye.rocks
+source=10.0.0.2
+callback
+request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+source=198.51.100.20
+callback
 host=lexikon.uye.rocks
 source=10.0.0.3
 rm /etc/nginx/local-sites/private-test-gate.conf
@@ -620,6 +690,13 @@ expect_status 502 'the old password form without the gate' -d x=1 "https://$host
 for path in / /admin/login /api/v1/public/reviews /api/v1/public/covers/x/image; do
     expect_body "uyepress:$host:$path" "$path without the gate" "https://$host$path"
 done
+
+# The pages of uyecast load without the gate, and a failed callback is still not logged.
+host=cast.uye.rocks
+source=10.0.0.2
+callback
+expect_status 502 'API without the gate' "https://$host/api/v1/me"
+expect_body "uyecast:$host:/" 'web client without the gate' "https://$host/"
 
 # Quitting flushes the buffered access log.
 nginx -s quit
