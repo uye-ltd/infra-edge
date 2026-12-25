@@ -2,7 +2,7 @@
 # uye-edge
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
-Keycloak, Grafana, Filebrowser, Portainer, uyepress, Lexikon, SHM, Plex and proxy-service.
+Keycloak, Grafana, Filebrowser, Portainer, uyepress, uyecast, Lexikon, SHM, Plex and proxy-service.
 It also ends TLS for the mail program of the owner (IMAP and submission).
 
 ```
@@ -141,6 +141,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `auth.uye.rocks` | `127.0.0.1:8016` | pages of realm `uye`: public by allow list, with limits; the rest: LAN and WireGuard (Keycloak; query strings are not logged) |
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
 | `press.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8012` (everything else, `/api/v1/public/` included) | public (own CSP, strict login rate limit) |
+| `cast.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8018` (everything else) | LAN and WireGuard (`/live`, `/ready` answer `404`); the client container sends the CSP |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
 | `plex.uye.rocks` | `127.0.0.1:32400` | LAN, WireGuard and friends' devices in `10.0.1.0/24` (query strings are not logged) |
 | `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | public, with limits (`/metrics` blocked) |
@@ -242,5 +243,5 @@ Replace docker-compose with Helm. Use envsubst or Helm values to populate the sa
   - Empty `User-Agent` and known scanner signatures (`sqlmap`, `nikto`, `nmap`, `masscan`, `zgrab`) return `403`.
   - `TRACE` and `TRACK` methods return `405`.
   - Any path segment starting with `.git`, `.env`, `.htaccess`, `.htpasswd`, `.DS_Store` (e.g. `/.git/config`, `/.env.local`) returns `404`.
-- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, public pages of Keycloak 128k, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
+- `client_max_body_size` is `10m` by default (`nginx.conf`). Exceptions: uyepress 30m (its `/auth/` 128k), Lexikon `/api/` 1m, uyecast `/api/` 11m, public pages of Keycloak 128k, Filebrowser and Portainer unlimited (streamed, LAN/VPN only).
 - To add IP blocklists, uncomment and populate the `geo $blocked_ip` block in `nginx/conf.d/security.conf` and add `if ($blocked_ip) { return 403; }` to `nginx/snippets/guard-rails.conf` (covers only the sites that include it).
