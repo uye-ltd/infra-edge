@@ -2,7 +2,7 @@
 # Exercise all production site templates inside an isolated container network
 # namespace: routing, private-site source restrictions, the public Navidrome
 # site, the public parts of Keycloak and Lexikon with their limits, the split of
-# uyepress between its client and uye-gate, the private site of uyecast, common headers, request body limits
+# uyepress between its client and uye-gate, the private sites of uyecast and uyecat, common headers, request body limits
 # and credential redaction in the access log.
 # Run by nginx-t.sh.
 set -eu
@@ -62,6 +62,24 @@ server {
 
     location / {
         return 200 "uyecast:$http_host:$request_uri";
+    }
+}
+server {
+    listen 127.0.0.1:8019;
+
+    # Like the real client.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' https://sdk.scdn.co" always;
+
+    location / {
+        return 200 "uyecat:$http_host:$request_uri";
+    }
+
+    # Closes the connection, so the edge logs an upstream error.
+    location = /spotify/callback {
+        if ($arg_state = broken) {
+            return 444;
+        }
+        return 200 "uyecat:$http_host:$request_uri";
     }
 }
 server {
@@ -414,8 +432,36 @@ for case in /api/v1/covers:11534336:200 /api/v1/covers:11534337:413 /x:11534336:
     expect_status "${size#*:}" "${size%:*} bytes to $path" --data-binary @/tmp/upload "https://$host$path"
 done
 
+# uyecat is private. Logins and the API pass uye-gate, the rest is the web client, Spotify's callback too.
+host=cat.uye.rocks
+for source in 192.168.1.20 10.0.0.2; do
+    for path in '/auth/login?next=/x' /auth/callback /auth/logout /api/v1/me /api/v1/spotify/callback /api/; do
+        expect_body "gate:$host:$path" "$path" --path-as-is "https://$host$path"
+    done
+    for path in / '/releases/x?q=%2F' /assets/x.js /config.js /spotify/callback '/spotify/callback?code=x' \
+        /spotify /authx /livex /internal/backchannel-logout; do
+        expect_body "uyecat:$host:$path" "$path" --path-as-is "https://$host$path"
+    done
+done
+for path in /live /ready //ready /api/../live /%6cive; do
+    expect_status 404 "$path" --path-as-is "https://$host$path"
+done
+for source in 127.0.0.1 10.0.1.4 198.51.100.20; do
+    for path in / /auth/login /api/v1/me /spotify/callback; do
+        expect_status 403 "$path" -H 'X-Forwarded-For: 10.0.0.2' "https://$host$path"
+    done
+done
 source=10.0.0.2
-for host in cast.uye.rocks grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
+expect_body "$source|https|$host|443||" 'client forwarding headers' -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: http' \
+    -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Prefix: /evil' \
+    -H 'Forwarded: for=203.0.113.9;host=evil.example' "https://$host/auth/forwarded"
+# The policy of the client admits Spotify's player; the edge adds none that would narrow it.
+headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
+[ "$(printf '%s\n' "$headers" | grep -ci '^content-security-policy:' || true)" = 1 ] || fail "$host sent no single policy"
+if printf '%s\n' "$headers" | grep -qi '^permissions-policy:'; then fail "$host: the edge sent a Permissions-Policy"; fi
+
+source=10.0.0.2
+for host in cast.uye.rocks cat.uye.rocks grafana.uye.rocks filebrowser.uye.rocks portainer.uye.rocks shm.uye.rocks \
     proxy.uye.rocks lexikon.uye.rocks plex.uye.rocks navidrome.uye.rocks "$APP_UYEPRESS_DOMAIN"; do
     headers=$(request -D - -o /dev/null "https://$host/") || fail "$host: header request failed"
     for header in Strict-Transport-Security X-Request-ID; do
@@ -667,6 +713,23 @@ request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-valu
 curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
 source=198.51.100.20
 callback
+host=cat.uye.rocks
+# The code of a Spotify login, on a page of the client.
+spotify_callback() {
+    request -o /dev/null "https://$host/spotify/callback?state=x&code=hidden-value" || fail "$host: Spotify callback failed"
+    request -o /dev/null "https://$host//spotify/%63allback?state=x&%63ode=hidden-value" || fail "$host: Spotify callback failed"
+}
+source=10.0.0.2
+callback
+spotify_callback
+request -o /dev/null "https://$host/spotify/callback?state=broken&code=hidden-value" || fail "$host: broken Spotify callback failed"
+request -o /dev/null -H "Referer: https://$host/auth/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+request -o /dev/null -H "Referer: https://$host/spotify/callback?%63ode=hidden-value" "https://$host/" || fail "$host: Referer request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/auth/callback?code=hidden-value' || fail "$host: HTTP request failed"
+curl -s -o /dev/null -H "Host: $host" 'http://127.0.0.1/spotify/callback?%63ode=hidden-value' || fail "$host: HTTP request failed"
+source=198.51.100.20
+callback
+spotify_callback
 host=lexikon.uye.rocks
 source=10.0.0.3
 rm /etc/nginx/local-sites/private-test-gate.conf
@@ -698,6 +761,11 @@ callback
 expect_status 502 'API without the gate' "https://$host/api/v1/me"
 expect_body "uyecast:$host:/" 'web client without the gate' "https://$host/"
 
+host=cat.uye.rocks
+callback
+expect_status 502 'API without the gate' "https://$host/api/v1/me"
+expect_body "uyecat:$host:/" 'web client without the gate' "https://$host/"
+
 # Quitting flushes the buffered access log.
 nginx -s quit
 wait "$nginx_pid" || fail 'nginx did not quit cleanly'
@@ -705,6 +773,8 @@ grep -q '"args":"from=visible-value"' "$log" || fail 'an ordinary query string i
 [ "$(grep -c '"args":"\[redacted\]"' "$log")" -ge 18 ] || fail 'login requests are missing from the access log'
 [ "$(grep -c '"uri":"/auth/callback","args":"\[redacted\]"' "$log")" -ge 12 ] || fail 'login callbacks are missing from the access log'
 grep '"uri":"/auth/callback"' "$log" | grep -q '"status":502' || fail 'a failed login callback is not in the access log'
+grep '"uri":"/spotify/callback","args":"\[redacted\]"' "$log" | grep -q '"status":502' ||
+    fail 'a failed Spotify callback is not in the access log'
 grep '"uri":"/broken"' "$log" | grep -q '"status":502' || fail 'a failed Keycloak request is not in the access log'
 grep -q '"args":"page=visible"' "$log" || fail 'an ordinary query parameter is missing from the access log'
 if grep -qE '(auth|token)=secret' "$log"; then
