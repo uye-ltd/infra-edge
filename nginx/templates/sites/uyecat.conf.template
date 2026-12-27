@@ -1,0 +1,39 @@
+# The music catalog: LAN and WireGuard only. Pages come from the uyecat client container on
+# 127.0.0.1:8019, logins and the API pass uye-gate (127.0.0.1:8017). This only selects the route: the
+# backend decides about access.
+server {
+    include /etc/nginx/snippets/tls.conf;
+    server_name cat.uye.rocks;
+    ssl_certificate ${NGINX_SSL_CERT_PATH};
+    ssl_certificate_key ${NGINX_SSL_KEY_PATH};
+    include /etc/nginx/snippets/private-sites-access.conf;
+    # The client container sends the security headers, with a CSP and a Permissions-Policy that admit
+    # Spotify's player. Ones of the edge would also apply.
+    include /etc/nginx/snippets/common-headers.conf;
+
+    # The login callback carries a one-time code. Error log lines quote the full request, so only the
+    # access log, which redacts it, records failures.
+    location /auth/ {
+        error_log   /var/log/nginx/error.log  crit;
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    location /api/ {
+        proxy_pass  http://127.0.0.1:8017;
+    }
+
+    # A page of the client, where Spotify returns with the code of a login.
+    location = /spotify/callback {
+        error_log   /var/log/nginx/error.log  crit;
+        proxy_pass  http://127.0.0.1:8019;
+    }
+
+    # The client container passes the health checks on for local use.
+    location ~ ^/(live|ready)$ {
+        return 404;
+    }
+
+    location / {
+        proxy_pass  http://127.0.0.1:8019;
+    }
+}

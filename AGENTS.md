@@ -109,6 +109,7 @@ uye-edge/
 │   │       ├── shm.conf.template        → LAN/VPN-only site
 │   │       ├── proxy-service.conf.template → LAN/VPN-only site (proxy.uye.rocks)
 │   │       ├── uyecast.conf.template    → LAN/VPN-only site (cast.uye.rocks); logins and API through uye-gate
+│   │       ├── uyecat.conf.template     → LAN/VPN-only site (cat.uye.rocks); logins and API through uye-gate
 │   │       └── uyepress.conf.template   → public site (press.uye.rocks), own CSP; admin area through uye-gate
 │   └── examples/
 │       └── app.conf.template   # Starting point for a new site (not copied into the image)
@@ -242,7 +243,8 @@ stays in the rendered file as a literal `${VAR}`. nginx usually rejects that in
 - Uses `log_format json_combined escape=json` — the `escape=json` flag properly escapes special characters (quotes, backslashes, control chars) in variable values. Without it, user-supplied input in `$http_user_agent` or `$args` can break JSON structure.
 - `$log_args` and `$log_referer` replace the query string and referrer with `[redacted]` for
   `auth.uye.rocks` and for login callbacks (`/login/generic_oauth` of Grafana, `/auth/` of uye-gate on
-  the Lexikon, uyepress and uyecast sites), because they carry login codes, action tokens and ID tokens. The match is by
+  the Lexikon, uyepress, uyecast and uyecat sites, and `/spotify/callback` of uyecat, a page that gets the
+  code of a Spotify login), because they carry login codes, action tokens and ID tokens. The match is by
   address: parameter names can be percent-encoded. A new OAuth callback needs a line in both maps.
 - `error_log` lines quote the request with its query string and have no format setting. The auth
   site and the callbacks therefore log only `crit`; failures show up in the access log as
@@ -361,6 +363,17 @@ The open-source nginx uses passive health checks through `max_fails` and
   includes only `common-headers.conf`.
 - `/api/` takes 11 MiB for cover uploads; uye-gate needs the same limit (`APP_SITES__UYECAST__MAX_BODY_BYTES`).
 - `/api/v1/audio/` is not buffered, passes ranges, and lets a paused player be silent for an hour.
+
+---
+
+## uyecat site (`uyecat.conf.template`)
+
+- LAN and WireGuard only, no rate limits, the default body limit. `/auth/` and `/api/` go to uye-gate, the
+  pages to the web client on `127.0.0.1:8019`; `/live` and `/ready` answer `404`.
+- The contract is in `docs/deployment.md` of `uyecat`. The client container sends the security headers, with a
+  CSP and a Permissions-Policy that admit Spotify's player, so the site includes only `common-headers.conf`.
+- `/spotify/callback` is a page of the client whose query holds the code of a Spotify login: its query and
+  referrer are redacted, and its `error_log` is `crit`, as for `/auth/`.
 
 ---
 

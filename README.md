@@ -2,7 +2,7 @@
 # uye-edge
 
 NGINX-based edge gateway for UYE. It terminates TLS and proxies Navidrome,
-Keycloak, Grafana, Filebrowser, Portainer, uyepress, uyecast, Lexikon, SHM, Plex and proxy-service.
+Keycloak, Grafana, Filebrowser, Portainer, uyepress, uyecast, uyecat, Lexikon, SHM, Plex and proxy-service.
 It also ends TLS for the mail program of the owner (IMAP and submission).
 
 ```
@@ -142,6 +142,7 @@ Production NGINX uses the host network because Portainer listens on a host-local
 | `proxy.uye.rocks` | `127.0.0.1:8013` | LAN and WireGuard (no login; `/metrics` blocked) |
 | `press.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8012` (everything else, `/api/v1/public/` included) | public (own CSP, strict login rate limit) |
 | `cast.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8018` (everything else) | LAN and WireGuard (`/live`, `/ready` answer `404`); the client container sends the CSP |
+| `cat.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8019` (everything else) | LAN and WireGuard (`/live`, `/ready` answer `404`); the client container sends the CSP |
 | `shm.uye.rocks` | `127.0.0.1:8088` | LAN and WireGuard |
 | `plex.uye.rocks` | `127.0.0.1:32400` | LAN, WireGuard and friends' devices in `10.0.1.0/24` (query strings are not logged) |
 | `lexikon.uye.rocks` | `127.0.0.1:8017` (`/auth/`, `/api/`; uye-gate), `127.0.0.1:8014` (`/api/` with `Bearer lx_…`), `127.0.0.1:8015` | public, with limits (`/metrics` blocked) |
